@@ -499,6 +499,18 @@ kernel void normalize_super_res_rgb(
 
 // MARK: - Stage 4: Malvar-He-Cutler High-Quality Gradient-Corrected Demosaicing
 
+static inline float sampleBayerClamped(
+    texture2d<float, access::read> bayerIn,
+    uint2 gid,
+    int dx,
+    int dy,
+    int w,
+    int h)
+{
+    int2 p = clamp(int2(gid) + int2(dx, dy), int2(0), int2(w - 1, h - 1));
+    return bayerIn.read(uint2(p)).r;
+}
+
 kernel void demosaic_malvar_he_cutler(
     texture2d<float, access::read>  bayerIn  [[texture(0)]],
     texture2d<float, access::write> rgbOut   [[texture(1)]],
@@ -509,19 +521,23 @@ kernel void demosaic_malvar_he_cutler(
     int h = int(bayerIn.get_height());
     if (int(gid.x) >= w || int(gid.y) >= h) return;
 
-    auto S = [&](int dx, int dy) -> float {
-        int2 p = clamp(int2(gid) + int2(dx, dy), int2(0), int2(w - 1, h - 1));
-        return bayerIn.read(uint2(p)).r;
-    };
-
-    float C = S(0, 0);
+    float C = sampleBayerClamped(bayerIn, gid, 0, 0, w, h);
     uint ch = cfaChannelAt(gid, params.cfaPattern);
 
     float R = 0.0f, G = 0.0f, B = 0.0f;
 
-    float N = S(0, -1), S_ = S(0, 1), E = S(1, 0), W = S(-1, 0);
-    float NN = S(0, -2), SS = S(0, 2), EE = S(2, 0), WW = S(-2, 0);
-    float NE = S(1, -1), NW = S(-1, -1), SE = S(1, 1), SW = S(-1, 1);
+    float N  = sampleBayerClamped(bayerIn, gid,  0, -1, w, h);
+    float S_ = sampleBayerClamped(bayerIn, gid,  0,  1, w, h);
+    float E  = sampleBayerClamped(bayerIn, gid,  1,  0, w, h);
+    float W  = sampleBayerClamped(bayerIn, gid, -1,  0, w, h);
+    float NN = sampleBayerClamped(bayerIn, gid,  0, -2, w, h);
+    float SS = sampleBayerClamped(bayerIn, gid,  0,  2, w, h);
+    float EE = sampleBayerClamped(bayerIn, gid,  2,  0, w, h);
+    float WW = sampleBayerClamped(bayerIn, gid, -2,  0, w, h);
+    float NE = sampleBayerClamped(bayerIn, gid,  1, -1, w, h);
+    float NW = sampleBayerClamped(bayerIn, gid, -1, -1, w, h);
+    float SE = sampleBayerClamped(bayerIn, gid,  1,  1, w, h);
+    float SW = sampleBayerClamped(bayerIn, gid, -1,  1, w, h);
 
     if (ch == 0u) { // Red pixel
         R = C;
@@ -737,6 +753,19 @@ kernel void gaussian_downsample_2x_rgba(
     dst.write(sum, gid);
 }
 
+static inline float3 bilerpReadRGB(
+    texture2d<float, access::read> tex,
+    int2 c0,
+    int2 c1,
+    float2 f)
+{
+    float3 v00 = tex.read(uint2(c0.x, c0.y)).rgb;
+    float3 v10 = tex.read(uint2(c1.x, c0.y)).rgb;
+    float3 v01 = tex.read(uint2(c0.x, c1.y)).rgb;
+    float3 v11 = tex.read(uint2(c1.x, c1.y)).rgb;
+    return mix(mix(v00, v10, f.x), mix(v01, v11, f.x), f.y);
+}
+
 kernel void laplacian_pyramid_fuse_level(
     texture2d<float, access::read>  shortFine   [[texture(0)]],
     texture2d<float, access::read>  shortCoarse [[texture(1)]],
@@ -758,18 +787,10 @@ kernel void laplacian_pyramid_fuse_level(
     int2 c1 = clamp(c0 + int2(1), int2(0), int2(cSize) - int2(1));
     float2 f = clamp(cPos - float2(c0), float2(0.0f), float2(1.0f));
 
-    auto bilerp = [&](texture2d<float, access::read> tex) -> float3 {
-        float3 v00 = tex.read(uint2(c0.x, c0.y)).rgb;
-        float3 v10 = tex.read(uint2(c1.x, c0.y)).rgb;
-        float3 v01 = tex.read(uint2(c0.x, c1.y)).rgb;
-        float3 v11 = tex.read(uint2(c1.x, c1.y)).rgb;
-        return mix(mix(v00, v10, f.x), mix(v01, v11, f.x), f.y);
-    };
-
     float3 sF = shortFine.read(gid).rgb;
-    float3 sC = bilerp(shortCoarse);
+    float3 sC = bilerpReadRGB(shortCoarse, c0, c1, f);
     float3 lF = longFine.read(gid).rgb;
-    float3 lC = bilerp(longCoarse);
+    float3 lC = bilerpReadRGB(longCoarse, c0, c1, f);
 
     // High-frequency Laplacian details of both virtual exposures
     float3 lapShort = sF - sC;
@@ -778,7 +799,7 @@ kernel void laplacian_pyramid_fuse_level(
     float wLong = weightMap.read(gid).r;
     float3 blendedLap = mix(lapShort, lapLong, wLong);
 
-    float3 baseUp = bilerp(fusedCoarse);
+    float3 baseUp = bilerpReadRGB(fusedCoarse, c0, c1, f);
     float3 reconstructed = clamp(baseUp + blendedLap, float3(0.0f), float3(1.0f));
 
     fusedFineOut.write(float4(reconstructed, 1.0f), gid);
