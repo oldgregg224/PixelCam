@@ -28,7 +28,7 @@ public protocol RawCaptureEngineDelegate: AnyObject {
 public final class RawCaptureEngine: NSObject, @unchecked Sendable {
     public weak var delegate: RawCaptureEngineDelegate?
     public let session = AVCaptureSession()
-    public let zslBuffer = ZSLRingBuffer(capacity: 12)
+    public let zslBuffer = ZSLRingBuffer(capacity: 6)
 
     private let sessionQueue = DispatchQueue(label: "com.pixelcam.session.queue", qos: .userInitiated)
     private let videoOutputQueue = DispatchQueue(label: "com.pixelcam.video.output", qos: .userInteractive)
@@ -39,6 +39,7 @@ public final class RawCaptureEngine: NSObject, @unchecked Sendable {
     private let videoDataOutput = AVCaptureVideoDataOutput()
     private let movieFileOutput = AVCaptureMovieFileOutput()
 
+    private var isConfigured = false
     private var currentDevice: AVCaptureDevice?
     private var currentPosition: AVCaptureDevice.Position = .back
     private var currentZoomFactor: CGFloat = 1.0
@@ -47,11 +48,40 @@ public final class RawCaptureEngine: NSObject, @unchecked Sendable {
     private var longExposureFrames: [CVPixelBuffer] = []
     private var longExposureTargetCount: Int = 24
     private var longExposureCompletion: (([CVPixelBuffer]) -> Void)?
+    private var observers: [NSObjectProtocol] = []
 
     // Active RAW burst delegate storage
     private var activeBurstDelegates: [Int64: RawBurstCaptureDelegate] = [:]
 
     public var activeDevice: AVCaptureDevice? { currentDevice }
+
+    public override init() {
+        super.init()
+        registerSessionObservers()
+    }
+
+    deinit {
+        observers.forEach { NotificationCenter.default.removeObserver($0) }
+    }
+
+    private func registerSessionObservers() {
+        let nc = NotificationCenter.default
+        let errObs = nc.addObserver(
+            forName: AVCaptureSession.runtimeErrorNotification,
+            object: session,
+            queue: nil
+        ) { [weak self] _ in
+            self?.startRunning()
+        }
+        let intEndObs = nc.addObserver(
+            forName: AVCaptureSession.interruptionEndedNotification,
+            object: session,
+            queue: nil
+        ) { [weak self] _ in
+            self?.startRunning()
+        }
+        observers = [errObs, intEndObs]
+    }
 
     public func configureSession(
         position: AVCaptureDevice.Position = .back,
@@ -60,8 +90,13 @@ public final class RawCaptureEngine: NSObject, @unchecked Sendable {
     ) {
         sessionQueue.async { [weak self] in
             guard let self else { return }
+            if self.isConfigured {
+                completion(.success(()))
+                return
+            }
             do {
                 try self.setupSessionLocked(position: position, lensType: lensType)
+                self.isConfigured = true
                 completion(.success(()))
             } catch {
                 completion(.failure(error))
@@ -71,7 +106,7 @@ public final class RawCaptureEngine: NSObject, @unchecked Sendable {
 
     public func startRunning() {
         sessionQueue.async { [weak self] in
-            guard let self, !self.session.isRunning else { return }
+            guard let self, self.isConfigured, !self.session.isRunning else { return }
             self.session.startRunning()
         }
     }
@@ -313,6 +348,13 @@ public final class RawCaptureEngine: NSObject, @unchecked Sendable {
     public func startVideoRecording() {
         sessionQueue.async { [weak self] in
             guard let self, !self.movieFileOutput.isRecording else { return }
+            if !self.session.outputs.contains(self.movieFileOutput) {
+                self.session.beginConfiguration()
+                if self.session.canAddOutput(self.movieFileOutput) {
+                    self.session.addOutput(self.movieFileOutput)
+                }
+                self.session.commitConfiguration()
+            }
             let tmpURL = FileManager.default.temporaryDirectory
                 .appendingPathComponent("PXL_\(PhotoOutputSaver.pixelTimestampFilename()).mov")
             if let conn = self.movieFileOutput.connection(with: .video) {
@@ -381,10 +423,6 @@ public final class RawCaptureEngine: NSObject, @unchecked Sendable {
         if session.canAddOutput(videoDataOutput) {
             session.addOutput(videoDataOutput)
             updateVideoConnectionOrientation(isFront: position == .front)
-        }
-
-        if session.canAddOutput(movieFileOutput) {
-            session.addOutput(movieFileOutput)
         }
     }
 
@@ -528,17 +566,19 @@ extension RawCaptureEngine: AVCaptureVideoDataOutputSampleBufferDelegate {
 
         delegate?.captureEngine(self, didOutputPreviewBuffer: pixelBuffer)
 
-        // Feed ZSL ring buffer continuously (every 2nd frame -> ~30fps history)
+        // Feed ZSL ring buffer with deep-copied buffers (~10Hz history, zero pool retention!)
         frameCounter &+= 1
-        if frameCounter % 2 == 0 {
+        if frameCounter % 6 == 0 {
             let iso = currentDevice?.iso ?? 100
             let dur = CMTimeGetSeconds(currentDevice?.exposureDuration ?? CMTime(value: 1, timescale: 60))
             zslBuffer.append(pixelBuffer: pixelBuffer, timestamp: pts, iso: iso, exposureDuration: dur)
         }
 
-        // Capture Long Exposure frames if active
+        // Capture deep-copied Long Exposure frames if active (never retain raw pool buffers!)
         if isLongExposureCapturing {
-            longExposureFrames.append(pixelBuffer)
+            if let copy = ZSLRingBuffer.copyPixelBuffer(pixelBuffer) {
+                longExposureFrames.append(copy)
+            }
             if longExposureFrames.count >= longExposureTargetCount {
                 isLongExposureCapturing = false
                 let captured = longExposureFrames

@@ -3,8 +3,8 @@
 //  PixelCam
 //
 //  Zero-Shutter-Lag (ZSL) circular frame buffer inspired by Google HDR+ ZSL.
-//  Continuously caches recent high-bit-depth viewfinder buffers and scores each
-//  frame's optical sharpness so the sharpest frame is selected as the HDR+ reference.
+//  Deep-copies incoming frames into standalone CVPixelBuffers so AVFoundation's
+//  internal CVPixelBufferPool is NEVER exhausted or stalled.
 //
 
 import AVFoundation
@@ -24,7 +24,7 @@ public final class ZSLRingBuffer: @unchecked Sendable {
     private var frames: [ZSLBufferedFrame] = []
     private let lock = NSLock()
 
-    public init(capacity: Int = 9) {
+    public init(capacity: Int = 6) {
         self.capacity = max(capacity, 3)
         self.frames.reserveCapacity(self.capacity)
     }
@@ -35,9 +35,12 @@ public final class ZSLRingBuffer: @unchecked Sendable {
         iso: Float,
         exposureDuration: Double
     ) {
-        let sharpness = Self.estimateCenterSharpness(pixelBuffer: pixelBuffer)
+        // CRITICAL: Deep-copy the buffer so we NEVER retain buffers from
+        // AVCaptureVideoDataOutput's small internal CVPixelBufferPool!
+        guard let copiedBuffer = Self.copyPixelBuffer(pixelBuffer) else { return }
+        let sharpness = Self.estimateCenterSharpness(pixelBuffer: copiedBuffer)
         let entry = ZSLBufferedFrame(
-            pixelBuffer: pixelBuffer,
+            pixelBuffer: copiedBuffer,
             timestamp: timestamp,
             iso: iso,
             exposureDuration: exposureDuration,
@@ -59,7 +62,6 @@ public final class ZSLRingBuffer: @unchecked Sendable {
         lock.unlock()
 
         guard slice.count > 1 else { return slice }
-        // Select sharpest frame among the most recent 4 frames (minimizes latency + motion blur)
         let recentWindow = max(slice.count - 4, 0)
         var bestIdx = slice.count - 1
         var bestScore: Float = -1
@@ -79,6 +81,61 @@ public final class ZSLRingBuffer: @unchecked Sendable {
         lock.lock()
         frames.removeAll(keepingCapacity: true)
         lock.unlock()
+    }
+
+    /// Allocates an independent CVPixelBuffer copy so AVFoundation's pool buffer returns immediately.
+    public static func copyPixelBuffer(_ src: CVPixelBuffer) -> CVPixelBuffer? {
+        let width = CVPixelBufferGetWidth(src)
+        let height = CVPixelBufferGetHeight(src)
+        let format = CVPixelBufferGetPixelFormatType(src)
+
+        var dstOpt: CVPixelBuffer?
+        let attrs: [CFString: Any] = [
+            kCVPixelBufferIOSurfacePropertiesKey: [:] as CFDictionary,
+            kCVPixelBufferMetalCompatibilityKey: true
+        ]
+        let status = CVPixelBufferCreate(
+            kCFAllocatorDefault,
+            width,
+            height,
+            format,
+            attrs as CFDictionary,
+            &dstOpt
+        )
+        guard status == kCVReturnSuccess, let dst = dstOpt else { return nil }
+
+        CVPixelBufferLockBaseAddress(src, .readOnly)
+        CVPixelBufferLockBaseAddress(dst, [])
+        defer {
+            CVPixelBufferUnlockBaseAddress(dst, [])
+            CVPixelBufferUnlockBaseAddress(src, .readOnly)
+        }
+
+        if CVPixelBufferIsPlanar(src) {
+            let planes = CVPixelBufferGetPlaneCount(src)
+            for p in 0..<planes {
+                guard let sBase = CVPixelBufferGetBaseAddressOfPlane(src, p),
+                      let dBase = CVPixelBufferGetBaseAddressOfPlane(dst, p) else { continue }
+                let sBPR = CVPixelBufferGetBytesPerRowOfPlane(src, p)
+                let dBPR = CVPixelBufferGetBytesPerRowOfPlane(dst, p)
+                let pH = CVPixelBufferGetHeightOfPlane(src, p)
+                let copyBytes = min(sBPR, dBPR)
+                for row in 0..<pH {
+                    memcpy(dBase.advanced(by: row * dBPR), sBase.advanced(by: row * sBPR), copyBytes)
+                }
+            }
+        } else {
+            guard let sBase = CVPixelBufferGetBaseAddress(src),
+                  let dBase = CVPixelBufferGetBaseAddress(dst) else { return nil }
+            let sBPR = CVPixelBufferGetBytesPerRow(src)
+            let dBPR = CVPixelBufferGetBytesPerRow(dst)
+            let copyBytes = min(sBPR, dBPR)
+            for row in 0..<height {
+                memcpy(dBase.advanced(by: row * dBPR), sBase.advanced(by: row * sBPR), copyBytes)
+            }
+        }
+
+        return dst
     }
 
     /// Fast center-crop gradient magnitude sharpness metric on the Y plane (or BGRA luma)

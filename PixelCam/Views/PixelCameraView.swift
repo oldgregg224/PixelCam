@@ -12,6 +12,7 @@ import SwiftUI
 public struct PixelCameraView: View {
     @ObservedObject var viewModel: PixelCameraViewModel
     @ObservedObject var settings: PixelSettingsStore
+    @Environment(\.scenePhase) private var scenePhase
     @State private var pinchStartZoom: CGFloat = 1.0
 
     public init(viewModel: PixelCameraViewModel) {
@@ -61,6 +62,9 @@ public struct PixelCameraView: View {
         }
         .onAppear { viewModel.onAppear() }
         .onDisappear { viewModel.onDisappear() }
+        .onChange(of: scenePhase) { _, newPhase in
+            viewModel.handleScenePhaseChange(newPhase)
+        }
         .sheet(isPresented: $viewModel.showQuickSettings) {
             PixelQuickSettingsSheet(viewModel: viewModel, settings: settings)
                 .presentationDetents([.height(430), .medium])

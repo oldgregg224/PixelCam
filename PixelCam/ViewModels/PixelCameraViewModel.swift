@@ -30,8 +30,13 @@ public final class PixelCameraViewModel: NSObject, ObservableObject {
     private let photoSaver: PhotoOutputSaver?
     private let locationManager = CLLocationManager()
 
-    // Live Metal preview bridge (thread-safe callback directly to MTKView renderer)
-    public weak var previewRenderer: MetalViewfinderRenderer?
+    // Thread-safe live Metal preview bridge (receives frames directly on videoOutputQueue)
+    private let rendererBox = PreviewRendererBox()
+
+    public func attachPreviewRenderer(_ renderer: MetalViewfinderRenderer) {
+        rendererBox.set(renderer)
+        syncLivePreviewParams()
+    }
 
     // MARK: - Camera & Mode State
     @Published public var captureCategory: CaptureCategory = .photo
@@ -155,6 +160,19 @@ public final class PixelCameraViewModel: NSObject, ObservableObject {
         motionManager.stop()
         captureEngine.stopRunning()
         locationManager.stopUpdatingLocation()
+    }
+
+    public func handleScenePhaseChange(_ phase: ScenePhase) {
+        switch phase {
+        case .active:
+            motionManager.start()
+            captureEngine.startRunning()
+        case .background:
+            motionManager.stop()
+            captureEngine.stopRunning()
+        default:
+            break
+        }
     }
 
     private func requestCameraAndStart() {
@@ -349,7 +367,7 @@ public final class PixelCameraViewModel: NSObject, ObservableObject {
     public func syncLivePreviewParams() {
         let tuning = settings.libPatcher
         let showPeaking = settings.showFocusPeaking || (manualFocusPosition != nil)
-        previewRenderer?.updateParams(ViewfinderPreviewParams(
+        rendererBox.get()?.updateParams(ViewfinderPreviewParams(
             exposureBias: brightnessSliderEV,
             shadowAdjust: shadowsSlider,
             whiteBalanceTemp: whiteBalanceSlider - tuning.wbCoolBias * 0.5,
@@ -760,9 +778,8 @@ public final class PixelCameraViewModel: NSObject, ObservableObject {
 
 extension PixelCameraViewModel: RawCaptureEngineDelegate {
     nonisolated public func captureEngine(_ engine: RawCaptureEngine, didOutputPreviewBuffer pixelBuffer: CVPixelBuffer) {
-        Task { @MainActor [weak self] in
-            self?.previewRenderer?.updateCameraFrame(pixelBuffer)
-        }
+        // Direct thread-safe GPU blit on videoOutputQueue (zero MainActor queue backlog!)
+        rendererBox.get()?.updateCameraFrame(pixelBuffer)
     }
 
     nonisolated public func captureEngine(_ engine: RawCaptureEngine, didUpdateExposureMetrics iso: Float, durationSeconds: Double) {
@@ -785,6 +802,24 @@ extension PixelCameraViewModel: RawCaptureEngineDelegate {
                 try? await saver.saveVideo(at: url, location: self.settings.saveLocation ? self.lastLocation : nil)
             }
         }
+    }
+}
+
+private final class PreviewRendererBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private weak var renderer: MetalViewfinderRenderer?
+
+    func set(_ r: MetalViewfinderRenderer?) {
+        lock.lock()
+        renderer = r
+        lock.unlock()
+    }
+
+    func get() -> MetalViewfinderRenderer? {
+        lock.lock()
+        let r = renderer
+        lock.unlock()
+        return r
     }
 }
 
