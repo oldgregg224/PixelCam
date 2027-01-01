@@ -1,0 +1,49 @@
+name: PixelCam
+options:
+  bundleIdPrefix: com.pixelcam
+  deploymentTarget:
+    iOS: "17.0"
+  xcodeVersion: "15.4"
+  createIntermediateGroups: true
+
+settings:
+  base:
+    SWIFT_VERSION: "5.10"
+    TARGETED_DEVICE_FAMILY: "1"
+    SUPPORTS_MACCATALYST: NO
+    MARKETING_VERSION: "1.0.0"
+    CURRENT_PROJECT_VERSION: "1"
+
+targets:
+  PixelCam:
+    type: application
+    platform: iOS
+    sources:
+      - path: PixelCam
+        excludes:
+          - "**/*.md"
+    info:
+      path: PixelCam/Info.plist
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.pixelcam.ios
+        INFOPLIST_FILE: PixelCam/Info.plist
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ENABLE_PREVIEWS: YES
+        MTL_ENABLE_DEBUG_INFO: NO
+        SWIFT_EMIT_LOC_STRINGS: YES
+    scheme:
+      testTargets:
+        - PixelCamTests
+
+  PixelCamTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: PixelCamTests
+    dependencies:
+      - target: PixelCam
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.pixelcam.ios.tests
+        GENERATE_INFOPLIST_FILE: YES

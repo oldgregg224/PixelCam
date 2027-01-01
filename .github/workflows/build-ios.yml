@@ -1,0 +1,52 @@
+name: Build iOS App & Unsigned IPA
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build-and-test:
+    runs-on: macos-15
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Select latest Xcode
+        run: |
+          sudo xcode-select -s /Applications/Xcode.app/Contents/Developer
+          xcodebuild -version
+
+      - name: Run PixelCam Unit Tests (iOS Simulator)
+        run: |
+          xcodebuild test \
+            -project PixelCam.xcodeproj \
+            -scheme PixelCam \
+            -destination 'platform=iOS Simulator,name=iPhone 16 Pro,OS=latest' \
+            CODE_SIGNING_ALLOWED=NO
+
+      - name: Build Unsigned Release App for iPhone (arm64)
+        run: |
+          xcodebuild build \
+            -project PixelCam.xcodeproj \
+            -scheme PixelCam \
+            -configuration Release \
+            -sdk iphoneos \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY=""
+
+      - name: Package Unsigned PixelCam.ipa (AltStore / SideStore / Sideloadly)
+        run: |
+          mkdir -p Payload
+          cp -r build/Build/Products/Release-iphoneos/PixelCam.app Payload/
+          zip -r PixelCam-unsigned.ipa Payload
+
+      - name: Upload Unsigned IPA Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: PixelCam-unsigned-ipa
+          path: PixelCam-unsigned.ipa

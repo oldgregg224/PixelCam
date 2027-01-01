@@ -1,0 +1,434 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 56;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		DEB5F2AEDE8CCCE70D20A3CC /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = F67AE8B0163F6FD59806CDBE /* Assets.xcassets */; };
+		1828F2DBBBEB6995DC0E15D5 /* PixelCamApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2FAEA66F863EF39917453EAA /* PixelCamApp.swift */; };
+		3EEC25DB711F379A6921BED3 /* PixelDesignSystem.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9B015A77C42145EAD57068AE /* PixelDesignSystem.swift */; };
+		C58541D4422287DC62FE3730 /* HDRPlusPipeline.swift in Sources */ = {isa = PBXBuildFile; fileRef = DBBC7DF791AEC47EEAFEBD56 /* HDRPlusPipeline.swift */; };
+		3169CABAB9A5C790C1184957 /* MetalContext.swift in Sources */ = {isa = PBXBuildFile; fileRef = 00E2DFE568E4EBC8F334147A /* MetalContext.swift */; };
+		79234EA507E3D1C7EE401886 /* ModeEngines.swift in Sources */ = {isa = PBXBuildFile; fileRef = 716558F013E7D69580952D84 /* ModeEngines.swift */; };
+		62FA5F718FE04B37B5F2ABEA /* MotionAndFramingManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5CF5A3250482595891FE0277 /* MotionAndFramingManager.swift */; };
+		966E311845F4A57090E68417 /* PhotoOutputSaver.swift in Sources */ = {isa = PBXBuildFile; fileRef = 32B2F61D724AD68871E5D5F2 /* PhotoOutputSaver.swift */; };
+		C50E65D0AE9C4E02FC8F9CFE /* PixelToneMapper.swift in Sources */ = {isa = PBXBuildFile; fileRef = F53AB98F80B86088FDE13FA3 /* PixelToneMapper.swift */; };
+		5B758AD468FEE26471096C97 /* RawCaptureEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = 38C093E9F18707BF7E0C1FAA /* RawCaptureEngine.swift */; };
+		7BB1D0BF2E0AB99D1E4D1180 /* PixelPipelineShaders.metal in Sources */ = {isa = PBXBuildFile; fileRef = 337A45A3101751D6D84040AA /* PixelPipelineShaders.metal */; };
+		8069BCC4369D8B0A168CB9C4 /* ZSLRingBuffer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 56BF076489945406D93693FB /* ZSLRingBuffer.swift */; };
+		D110715182E51AAE983EEB78 /* CameraCapabilities.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2E0CF35827A212F734F29EC6 /* CameraCapabilities.swift */; };
+		B7B57BBB2F73911648EF4F09 /* CameraMode.swift in Sources */ = {isa = PBXBuildFile; fileRef = AF347D5CEAAF79BF36A9F346 /* CameraMode.swift */; };
+		A642BA8E62346564587AF0A1 /* CapturedPhotoMetadata.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7BB1DDFFA02CD1BB6928BCCF /* CapturedPhotoMetadata.swift */; };
+		088AB56F1472DCCC42E1902E /* PixelSettings.swift in Sources */ = {isa = PBXBuildFile; fileRef = DBC2DA1564BBA74BD5B9EB62 /* PixelSettings.swift */; };
+		D68993F1835604FA3C1EF311 /* PixelCameraViewModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = E1897E9F806FDC28C8693518 /* PixelCameraViewModel.swift */; };
+		297370399928D6CC610755FE /* MetalViewfinderView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6502D866116BDA4288E474C4 /* MetalViewfinderView.swift */; };
+		C3200ADFB80519DB0F53F16C /* PixelCameraView.swift in Sources */ = {isa = PBXBuildFile; fileRef = D70C96261953D57B6A89D03B /* PixelCameraView.swift */; };
+		1EB78C5B91758BB34C09FC38 /* PixelControlDecks.swift in Sources */ = {isa = PBXBuildFile; fileRef = 85226122DFC20B92F9B45F12 /* PixelControlDecks.swift */; };
+		71CD18BAE199251DEDDEE3B1 /* PixelPhotoReviewView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 72ACB9AA232F07AA242794F8 /* PixelPhotoReviewView.swift */; };
+		B2770C7EC1C4DBEC57CB26D0 /* PixelProControlsBar.swift in Sources */ = {isa = PBXBuildFile; fileRef = DAB9AA0FA43769DC5179E5AF /* PixelProControlsBar.swift */; };
+		B77E3060F9F3B7EE7B7AE855 /* PixelQuickSettingsSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = B4E23E51AA7ED0CD5E564689 /* PixelQuickSettingsSheet.swift */; };
+		EFF42ED75AF0DE261E82EF38 /* PixelSettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = E48906959881FEAC5A344C28 /* PixelSettingsView.swift */; };
+		8472BCD161A0B6032E736820 /* ViewfinderOverlays.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4974A561371F593E52504E2C /* ViewfinderOverlays.swift */; };
+		5A014F4F0DD08C3286DEA0B5 /* PixelPipelineTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6E55B7E68D80F3CB5F78DD80 /* PixelPipelineTests.swift */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXContainerItemProxy section */
+		506C352A6E78A10771084143 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 16EEAF57BAFC2A41CAB7C99A /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = C9F45524962D088FBA96DA08;
+			remoteInfo = PixelCam;
+		};
+/* End PBXContainerItemProxy section */
+
+/* Begin PBXFileReference section */
+		F67AE8B0163F6FD59806CDBE /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = PixelCam/Assets.xcassets; sourceTree = "<group>"; };
+		FA2D7042C5A304918D77E7DA /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = PixelCam/Info.plist; sourceTree = "<group>"; };
+		2FAEA66F863EF39917453EAA /* PixelCamApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "PixelCamApp.swift"; path = "PixelCam/App/PixelCamApp.swift"; sourceTree = "<group>"; };
+		9B015A77C42145EAD57068AE /* PixelDesignSystem.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "PixelDesignSystem.swift"; path = "PixelCam/App/PixelDesignSystem.swift"; sourceTree = "<group>"; };
+		DBBC7DF791AEC47EEAFEBD56 /* HDRPlusPipeline.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "HDRPlusPipeline.swift"; path = "PixelCam/Engine/HDRPlusPipeline.swift"; sourceTree = "<group>"; };
+		00E2DFE568E4EBC8F334147A /* MetalContext.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "MetalContext.swift"; path = "PixelCam/Engine/MetalContext.swift"; sourceTree = "<group>"; };
+		716558F013E7D69580952D84 /* ModeEngines.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "ModeEngines.swift"; path = "PixelCam/Engine/ModeEngines.swift"; sourceTree = "<group>"; };
+		5CF5A3250482595891FE0277 /* MotionAndFramingManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "MotionAndFramingManager.swift"; path = "PixelCam/Engine/MotionAndFramingManager.swift"; sourceTree = "<group>"; };
+		32B2F61D724AD68871E5D5F2 /* PhotoOutputSaver.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "PhotoOutputSaver.swift"; path = "PixelCam/Engine/PhotoOutputSaver.swift"; sourceTree = "<group>"; };
+		F53AB98F80B86088FDE13FA3 /* PixelToneMapper.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "PixelToneMapper.swift"; path = "PixelCam/Engine/PixelToneMapper.swift"; sourceTree = "<group>"; };
+		38C093E9F18707BF7E0C1FAA /* RawCaptureEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "RawCaptureEngine.swift"; path = "PixelCam/Engine/RawCaptureEngine.swift"; sourceTree = "<group>"; };
+		337A45A3101751D6D84040AA /* PixelPipelineShaders.metal */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.metal; name = "PixelPipelineShaders.metal"; path = "PixelCam/Engine/Shaders/PixelPipelineShaders.metal"; sourceTree = "<group>"; };
+		56BF076489945406D93693FB /* ZSLRingBuffer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "ZSLRingBuffer.swift"; path = "PixelCam/Engine/ZSLRingBuffer.swift"; sourceTree = "<group>"; };
+		2E0CF35827A212F734F29EC6 /* CameraCapabilities.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "CameraCapabilities.swift"; path = "PixelCam/Models/CameraCapabilities.swift"; sourceTree = "<group>"; };
+		AF347D5CEAAF79BF36A9F346 /* CameraMode.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "CameraMode.swift"; path = "PixelCam/Models/CameraMode.swift"; sourceTree = "<group>"; };
+		7BB1DDFFA02CD1BB6928BCCF /* CapturedPhotoMetadata.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "CapturedPhotoMetadata.swift"; path = "PixelCam/Models/CapturedPhotoMetadata.swift"; sourceTree = "<group>"; };
+		DBC2DA1564BBA74BD5B9EB62 /* PixelSettings.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "PixelSettings.swift"; path = "PixelCam/Models/PixelSettings.swift"; sourceTree = "<group>"; };
+		E1897E9F806FDC28C8693518 /* PixelCameraViewModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "PixelCameraViewModel.swift"; path = "PixelCam/ViewModels/PixelCameraViewModel.swift"; sourceTree = "<group>"; };
+		6502D866116BDA4288E474C4 /* MetalViewfinderView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "MetalViewfinderView.swift"; path = "PixelCam/Views/MetalViewfinderView.swift"; sourceTree = "<group>"; };
+		D70C96261953D57B6A89D03B /* PixelCameraView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "PixelCameraView.swift"; path = "PixelCam/Views/PixelCameraView.swift"; sourceTree = "<group>"; };
+		85226122DFC20B92F9B45F12 /* PixelControlDecks.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "PixelControlDecks.swift"; path = "PixelCam/Views/PixelControlDecks.swift"; sourceTree = "<group>"; };
+		72ACB9AA232F07AA242794F8 /* PixelPhotoReviewView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "PixelPhotoReviewView.swift"; path = "PixelCam/Views/PixelPhotoReviewView.swift"; sourceTree = "<group>"; };
+		DAB9AA0FA43769DC5179E5AF /* PixelProControlsBar.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "PixelProControlsBar.swift"; path = "PixelCam/Views/PixelProControlsBar.swift"; sourceTree = "<group>"; };
+		B4E23E51AA7ED0CD5E564689 /* PixelQuickSettingsSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "PixelQuickSettingsSheet.swift"; path = "PixelCam/Views/PixelQuickSettingsSheet.swift"; sourceTree = "<group>"; };
+		E48906959881FEAC5A344C28 /* PixelSettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "PixelSettingsView.swift"; path = "PixelCam/Views/PixelSettingsView.swift"; sourceTree = "<group>"; };
+		4974A561371F593E52504E2C /* ViewfinderOverlays.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "ViewfinderOverlays.swift"; path = "PixelCam/Views/ViewfinderOverlays.swift"; sourceTree = "<group>"; };
+		6E55B7E68D80F3CB5F78DD80 /* PixelPipelineTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "PixelPipelineTests.swift"; path = "PixelCamTests/PixelPipelineTests.swift"; sourceTree = "<group>"; };
+		D9730C12B890D116AC692E1F /* PixelCam.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = PixelCam.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		F430BB78B06133F7836B60AB /* PixelCamTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = PixelCamTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+/* End PBXFileReference section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		61D85E48ABD4C58BF0072A49 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		BDB1585F086E0051945D3034 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		3C9D7F1ECE6B1C2C05B9A223 = {
+			isa = PBXGroup;
+			children = (
+				FDBDEEC77EA1DB023A30F615 /* PixelCam */,
+				616A58DA5262901E63F04149 /* PixelCamTests */,
+				5ADE8A4128725EB9150C196B /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		5ADE8A4128725EB9150C196B /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				D9730C12B890D116AC692E1F /* PixelCam.app */,
+				F430BB78B06133F7836B60AB /* PixelCamTests.xctest */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+		FDBDEEC77EA1DB023A30F615 /* PixelCam */ = {
+			isa = PBXGroup;
+			children = (
+				F67AE8B0163F6FD59806CDBE,
+				FA2D7042C5A304918D77E7DA,
+				2FAEA66F863EF39917453EAA,
+				9B015A77C42145EAD57068AE,
+				DBBC7DF791AEC47EEAFEBD56,
+				00E2DFE568E4EBC8F334147A,
+				716558F013E7D69580952D84,
+				5CF5A3250482595891FE0277,
+				32B2F61D724AD68871E5D5F2,
+				F53AB98F80B86088FDE13FA3,
+				38C093E9F18707BF7E0C1FAA,
+				337A45A3101751D6D84040AA,
+				56BF076489945406D93693FB,
+				2E0CF35827A212F734F29EC6,
+				AF347D5CEAAF79BF36A9F346,
+				7BB1DDFFA02CD1BB6928BCCF,
+				DBC2DA1564BBA74BD5B9EB62,
+				E1897E9F806FDC28C8693518,
+				6502D866116BDA4288E474C4,
+				D70C96261953D57B6A89D03B,
+				85226122DFC20B92F9B45F12,
+				72ACB9AA232F07AA242794F8,
+				DAB9AA0FA43769DC5179E5AF,
+				B4E23E51AA7ED0CD5E564689,
+				E48906959881FEAC5A344C28,
+				4974A561371F593E52504E2C,
+			);
+			name = PixelCam;
+			sourceTree = "<group>";
+		};
+		616A58DA5262901E63F04149 /* PixelCamTests */ = {
+			isa = PBXGroup;
+			children = (
+				6E55B7E68D80F3CB5F78DD80,
+			);
+			name = PixelCamTests;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		C9F45524962D088FBA96DA08 /* PixelCam */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 167DB007BBECE054C32556F9 /* Build configuration list for PBXNativeTarget "PixelCam" */;
+			buildPhases = (
+				AD7F4DA0D2B5600DAD6CC1D4 /* Sources */,
+				61D85E48ABD4C58BF0072A49 /* Frameworks */,
+				1D1DCE0D308435F6082AAF5E /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = PixelCam;
+			productName = PixelCam;
+			productReference = D9730C12B890D116AC692E1F /* PixelCam.app */;
+			productType = "com.apple.product-type.application";
+		};
+		8F7F0C9097471E70AAAA241B /* PixelCamTests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 4BCA38363EA2CC644FDCA7B3 /* Build configuration list for PBXNativeTarget "PixelCamTests" */;
+			buildPhases = (
+				1FA4E77828DDBF15430D46A4 /* Sources */,
+				BDB1585F086E0051945D3034 /* Frameworks */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				DF3083BA306DD0A6A1A4200C /* PBXTargetDependency */,
+			);
+			name = PixelCamTests;
+			productName = PixelCamTests;
+			productReference = F430BB78B06133F7836B60AB /* PixelCamTests.xctest */;
+			productType = "com.apple.product-type.bundle.unit-test";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		16EEAF57BAFC2A41CAB7C99A /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = 1;
+				LastSwiftUpdateCheck = 1540;
+				LastUpgradeCheck = 1540;
+				TargetAttributes = {
+					C9F45524962D088FBA96DA08 = {
+						CreatedOnToolsVersion = 15.4;
+					};
+					8F7F0C9097471E70AAAA241B = {
+						CreatedOnToolsVersion = 15.4;
+						TestTargetID = C9F45524962D088FBA96DA08;
+					};
+				};
+			};
+			buildConfigurationList = ABB93FBCC15575B117D00B01 /* Build configuration list for PBXProject "PixelCam" */;
+			compatibilityVersion = "Xcode 14.0";
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				en,
+				Base,
+			);
+			mainGroup = 3C9D7F1ECE6B1C2C05B9A223;
+			productRefGroup = 5ADE8A4128725EB9150C196B /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				C9F45524962D088FBA96DA08 /* PixelCam */,
+				8F7F0C9097471E70AAAA241B /* PixelCamTests */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		1D1DCE0D308435F6082AAF5E /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				DEB5F2AEDE8CCCE70D20A3CC /* Assets.xcassets in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		AD7F4DA0D2B5600DAD6CC1D4 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				1828F2DBBBEB6995DC0E15D5 /* PixelCamApp.swift in Sources */,
+				3EEC25DB711F379A6921BED3 /* PixelDesignSystem.swift in Sources */,
+				C58541D4422287DC62FE3730 /* HDRPlusPipeline.swift in Sources */,
+				3169CABAB9A5C790C1184957 /* MetalContext.swift in Sources */,
+				79234EA507E3D1C7EE401886 /* ModeEngines.swift in Sources */,
+				62FA5F718FE04B37B5F2ABEA /* MotionAndFramingManager.swift in Sources */,
+				966E311845F4A57090E68417 /* PhotoOutputSaver.swift in Sources */,
+				C50E65D0AE9C4E02FC8F9CFE /* PixelToneMapper.swift in Sources */,
+				5B758AD468FEE26471096C97 /* RawCaptureEngine.swift in Sources */,
+				7BB1D0BF2E0AB99D1E4D1180 /* PixelPipelineShaders.metal in Sources */,
+				8069BCC4369D8B0A168CB9C4 /* ZSLRingBuffer.swift in Sources */,
+				D110715182E51AAE983EEB78 /* CameraCapabilities.swift in Sources */,
+				B7B57BBB2F73911648EF4F09 /* CameraMode.swift in Sources */,
+				A642BA8E62346564587AF0A1 /* CapturedPhotoMetadata.swift in Sources */,
+				088AB56F1472DCCC42E1902E /* PixelSettings.swift in Sources */,
+				D68993F1835604FA3C1EF311 /* PixelCameraViewModel.swift in Sources */,
+				297370399928D6CC610755FE /* MetalViewfinderView.swift in Sources */,
+				C3200ADFB80519DB0F53F16C /* PixelCameraView.swift in Sources */,
+				1EB78C5B91758BB34C09FC38 /* PixelControlDecks.swift in Sources */,
+				71CD18BAE199251DEDDEE3B1 /* PixelPhotoReviewView.swift in Sources */,
+				B2770C7EC1C4DBEC57CB26D0 /* PixelProControlsBar.swift in Sources */,
+				B77E3060F9F3B7EE7B7AE855 /* PixelQuickSettingsSheet.swift in Sources */,
+				EFF42ED75AF0DE261E82EF38 /* PixelSettingsView.swift in Sources */,
+				8472BCD161A0B6032E736820 /* ViewfinderOverlays.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		1FA4E77828DDBF15430D46A4 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				5A014F4F0DD08C3286DEA0B5 /* PixelPipelineTests.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin PBXTargetDependency section */
+		DF3083BA306DD0A6A1A4200C /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = C9F45524962D088FBA96DA08 /* PixelCam */;
+			targetProxy = 506C352A6E78A10771084143 /* PBXContainerItemProxy */;
+		};
+/* End PBXTargetDependency section */
+
+/* Begin XCBuildConfiguration section */
+		802DE1098C7734EBBD8C54E9 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_TESTABILITY = YES;
+				GCC_OPTIMIZATION_LEVEL = 0;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
+				MTL_FAST_MATH = YES;
+				ONLY_ACTIVE_ARCH = YES;
+				SDKROOT = iphoneos;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = 1;
+			};
+			name = Debug;
+		};
+		32236ECD8266ECBC61202FA6 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				ENABLE_NS_ASSERTIONS = NO;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				MTL_ENABLE_DEBUG_INFO = NO;
+				MTL_FAST_MATH = YES;
+				SDKROOT = iphoneos;
+				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_OPTIMIZATION_LEVEL = "-O";
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = 1;
+				VALIDATE_PRODUCT = YES;
+			};
+			name = Release;
+		};
+		0B38F9ED1AD593E0D4ABC877 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				ENABLE_PREVIEWS = YES;
+				INFOPLIST_FILE = PixelCam/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				MARKETING_VERSION = 1.0.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.pixelcam.ios;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_EMIT_LOC_STRINGS = YES;
+			};
+			name = Debug;
+		};
+		7DA5DBE5927F0FAB4544E6DB /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				ENABLE_PREVIEWS = YES;
+				INFOPLIST_FILE = PixelCam/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				MARKETING_VERSION = 1.0.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.pixelcam.ios;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_EMIT_LOC_STRINGS = YES;
+			};
+			name = Release;
+		};
+		524AB54D905A36BD469D83EC /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				CODE_SIGN_STYLE = Automatic;
+				GENERATE_INFOPLIST_FILE = YES;
+				PRODUCT_BUNDLE_IDENTIFIER = com.pixelcam.ios.tests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/PixelCam.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/PixelCam";
+			};
+			name = Debug;
+		};
+		1ED140C53CDE75FFAA620111 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				CODE_SIGN_STYLE = Automatic;
+				GENERATE_INFOPLIST_FILE = YES;
+				PRODUCT_BUNDLE_IDENTIFIER = com.pixelcam.ios.tests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/PixelCam.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/PixelCam";
+			};
+			name = Release;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		ABB93FBCC15575B117D00B01 /* Build configuration list for PBXProject "PixelCam" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				802DE1098C7734EBBD8C54E9 /* Debug */,
+				32236ECD8266ECBC61202FA6 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		167DB007BBECE054C32556F9 /* Build configuration list for PBXNativeTarget "PixelCam" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				0B38F9ED1AD593E0D4ABC877 /* Debug */,
+				7DA5DBE5927F0FAB4544E6DB /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		4BCA38363EA2CC644FDCA7B3 /* Build configuration list for PBXNativeTarget "PixelCamTests" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				524AB54D905A36BD469D83EC /* Debug */,
+				1ED140C53CDE75FFAA620111 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+/* End XCConfigurationList section */
+	};
+	rootObject = 16EEAF57BAFC2A41CAB7C99A /* Project object */;
+}
