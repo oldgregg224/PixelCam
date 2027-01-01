@@ -2,7 +2,7 @@ name: Build iOS App & Unsigned IPA
 
 on:
   push:
-    branches: [ main ]
+    branches: [ main, initial-pixelcam ]
   pull_request:
   workflow_dispatch:
 
@@ -14,22 +14,46 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Select latest Xcode
+      - name: Select latest Xcode & discover iOS Simulator
+        id: xcode
         run: |
           sudo xcode-select -s /Applications/Xcode.app/Contents/Developer
           xcodebuild -version
+          SIM_ID=$(python3 -c '
+          import json, subprocess, sys
+          data = json.loads(subprocess.check_output(["xcrun", "simctl", "list", "devices", "available", "-j"]))
+          candidates = []
+          for runtime, devs in data.get("devices", {}).items():
+              if "iOS" in runtime:
+                  for d in devs:
+                      if d.get("isAvailable") and "iPhone" in d.get("name", ""):
+                          candidates.append((runtime, d["name"], d["udid"]))
+          candidates.sort(reverse=True)
+          if not candidates:
+              sys.exit("No available iPhone simulator found")
+          print(candidates[0][2])
+          ')
+          echo "Selected Simulator UDID: $SIM_ID"
+          echo "sim_id=$SIM_ID" >> "$GITHUB_OUTPUT"
 
       - name: Run PixelCam Unit Tests (iOS Simulator)
         run: |
-          xcodebuild test \
+          set -o pipefail
+          if ! xcodebuild test \
             -project PixelCam.xcodeproj \
             -scheme PixelCam \
-            -destination 'platform=iOS Simulator,name=iPhone 16 Pro,OS=latest' \
-            CODE_SIGNING_ALLOWED=NO
+            -destination "id=${{ steps.xcode.outputs.sim_id }}" \
+            CODE_SIGNING_ALLOWED=NO 2>&1 | tee test.log; then
+            grep -E "(error:|fatal error:|failed|Unable to find|TEST FAILED)" test.log | head -n 40 | while IFS= read -r line; do
+              echo "::error::$line"
+            done
+            exit 1
+          fi
 
       - name: Build Unsigned Release App for iPhone (arm64)
         run: |
-          xcodebuild build \
+          set -o pipefail
+          if ! xcodebuild build \
             -project PixelCam.xcodeproj \
             -scheme PixelCam \
             -configuration Release \
@@ -37,13 +61,19 @@ jobs:
             -derivedDataPath build \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
-            CODE_SIGN_IDENTITY=""
+            CODE_SIGN_IDENTITY="" 2>&1 | tee release.log; then
+            grep -E "(error:|fatal error:|BUILD FAILED)" release.log | head -n 40 | while IFS= read -r line; do
+              echo "::error::$line"
+            done
+            exit 1
+          fi
 
       - name: Package Unsigned PixelCam.ipa (AltStore / SideStore / Sideloadly)
         run: |
           mkdir -p Payload
           cp -r build/Build/Products/Release-iphoneos/PixelCam.app Payload/
           zip -r PixelCam-unsigned.ipa Payload
+          ls -lh PixelCam-unsigned.ipa
 
       - name: Upload Unsigned IPA Artifact
         uses: actions/upload-artifact@v4
