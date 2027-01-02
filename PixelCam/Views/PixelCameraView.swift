@@ -105,6 +105,14 @@ public struct PixelCameraView: View {
                             .padding(.vertical, 1)
                             .background(PixelTheme.accentPrimary, in: Capsule())
                     }
+                    if settings.neuralAI.enabled {
+                        Text("AI")
+                            .font(.system(size: 9, weight: .heavy, design: .rounded))
+                            .foregroundColor(.black)
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 1)
+                            .background(PixelTheme.pixelGold, in: Capsule())
+                    }
                 }
                 .foregroundColor(PixelTheme.onSurface)
                 .padding(.horizontal, 10)

@@ -222,13 +222,14 @@ public struct LibPatcherConfig: Codable, Equatable, Sendable {
 // MARK: - Exportable Config Bundle (PixelCam .pixelcfg JSON)
 
 public struct PixelCamExportConfig: Codable, Equatable, Sendable {
-    public var configVersion: Int = 1
+    public var configVersion: Int = 2
     public var profileName: String
     public var baseProfile: PixelLookProfile
     public var hdrPlusMode: HDRPlusMode
     public var ultraHDREnabled: Bool
     public var richColorDisplayP3: Bool
     public var libPatcher: LibPatcherConfig
+    public var neuralAI: NeuralEnhancementConfig?
 }
 
 // MARK: - Persistent Settings Store
@@ -266,6 +267,9 @@ public final class PixelSettingsStore: ObservableObject {
     @Published public var saveHEIF: Bool = true { didSet { persist() } }
     @Published public var enableAstrophotography: Bool = true { didSet { persist() } }
     @Published public var superResZoomEnabled: Bool = true { didSet { persist() } }
+
+    // On-Device Pixel Neural AI Post-Enhancement (ANE + MPSGraph PixelDetailNet)
+    @Published public var neuralAI: NeuralEnhancementConfig = NeuralEnhancementConfig() { didSet { persist() } }
 
     // Pro Overlays ("Better than GCam")
     @Published public var enableProControls: Bool = true { didSet { persist() } }
@@ -339,6 +343,7 @@ public final class PixelSettingsStore: ObservableObject {
         hdrPlusMode = .hdrPlusEnhanced
         lookProfile = .pixel9Modern
         libPatcher = PixelLookProfile.pixel9Modern.defaultTuning
+        neuralAI = NeuralEnhancementConfig()
         isLoading = false
         persist()
     }
@@ -352,7 +357,8 @@ public final class PixelSettingsStore: ObservableObject {
             hdrPlusMode: hdrPlusMode,
             ultraHDREnabled: ultraHDREnabled,
             richColorDisplayP3: richColorP3,
-            libPatcher: libPatcher
+            libPatcher: libPatcher,
+            neuralAI: neuralAI
         )
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
@@ -366,6 +372,9 @@ public final class PixelSettingsStore: ObservableObject {
         ultraHDREnabled = decoded.ultraHDREnabled
         richColorP3 = decoded.richColorDisplayP3
         libPatcher = decoded.libPatcher
+        if let ai = decoded.neuralAI {
+            neuralAI = ai
+        }
         lookProfile = decoded.baseProfile == .custom ? .custom : decoded.baseProfile
         isLoading = false
         persist()
@@ -404,6 +413,7 @@ public final class PixelSettingsStore: ObservableObject {
         var hdrPlusMode: HDRPlusMode
         var lookProfile: PixelLookProfile
         var libPatcher: LibPatcherConfig
+        var neuralAI: NeuralEnhancementConfig?
     }
 
     private func persist() {
@@ -437,7 +447,8 @@ public final class PixelSettingsStore: ObservableObject {
             showExposureZebras: showExposureZebras,
             hdrPlusMode: hdrPlusMode,
             lookProfile: lookProfile,
-            libPatcher: libPatcher
+            libPatcher: libPatcher,
+            neuralAI: neuralAI
         )
         if let data = try? JSONEncoder().encode(snap) {
             UserDefaults.standard.set(data, forKey: Self.storageKey)
@@ -479,6 +490,7 @@ public final class PixelSettingsStore: ObservableObject {
         hdrPlusMode = snap.hdrPlusMode
         lookProfile = snap.lookProfile
         libPatcher = snap.libPatcher
+        neuralAI = snap.neuralAI ?? NeuralEnhancementConfig()
         isLoading = false
     }
 }

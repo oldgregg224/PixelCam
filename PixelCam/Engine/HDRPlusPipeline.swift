@@ -32,6 +32,7 @@ public struct RawBurstFrame: @unchecked Sendable {
     public let whiteLevel: Float
     public let wbGains: SIMD4<Float>       // (rGain, gGain, bGain, 1.0)
     public let colorMatrix: (SIMD4<Float>, SIMD4<Float>, SIMD4<Float>)
+    public let exifOrientation: Int32
     public let depthData: AVDepthData?
     public let portraitMatte: AVPortraitEffectsMatte?
 }

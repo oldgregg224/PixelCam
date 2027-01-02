@@ -27,6 +27,18 @@ public final class MotionAndFramingManager: ObservableObject {
     @Published public private(set) var isTripodStable: Bool = false
     /// Current gyroscope angular speed (rad/s)
     @Published public private(set) var motionMagnitude: Double = 0
+    /// Gravity-derived AVFoundation videoRotationAngle (90 = portrait, 0 = landscape-left, 180 = landscape-right, 270 = upside-down)
+    @Published public private(set) var captureRotationAngle: CGFloat = 90
+
+    /// Equivalent EXIF orientation for sensor-native back camera Bayer RAW frames
+    public var backRawExifOrientation: Int32 {
+        switch Int(captureRotationAngle) {
+        case 0:   return 1 // .up (landscape left, volume buttons up)
+        case 180: return 3 // .down (landscape right)
+        case 270: return 8 // .left (upside down portrait)
+        default:  return 6 // .right (normal upright portrait)
+        }
+    }
 
     private let motionManager = CMMotionManager()
     private var stableStartTime: Date?
@@ -58,6 +70,17 @@ public final class MotionAndFramingManager: ObservableObject {
     private func process(_ motion: CMDeviceMotion) {
         let g = motion.gravity
         let rot = motion.rotationRate
+
+        // 0. Determine physical camera orientation from gravity (ignores Portrait Orientation Lock!)
+        if abs(g.z) < 0.80 {
+            if abs(g.x) > abs(g.y) + 0.15 {
+                // Landscape: g.x < 0 means top of phone points left (landscape-left, 0° sensor-native)
+                captureRotationAngle = g.x < 0 ? 0 : 180
+            } else if abs(g.y) > abs(g.x) + 0.15 {
+                // Portrait: g.y < 0 means upright portrait (90°)
+                captureRotationAngle = g.y < 0 ? 90 : 270
+            }
+        }
 
         // 1. Horizon roll & pitch calculation
         let rollRad = atan2(g.x, -g.y)

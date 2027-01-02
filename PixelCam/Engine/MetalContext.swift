@@ -116,6 +116,22 @@ public struct ViewfinderPreviewParams {
     var peakingColorAndTime: SIMD4<Float>
 }
 
+public struct NeuralEnhanceParams {
+    var overallStrength: Float
+    var detailStrength: Float
+    var skyPopStrength: Float
+    var subjectPopStrength: Float
+    var faceRelightStrength: Float
+    var foliageVibrance: Float
+    var nightShadowGate: Float
+    var faceCount: UInt32
+    var faceBox0: SIMD4<Float>
+    var faceBox1: SIMD4<Float>
+    var faceBox2: SIMD4<Float>
+    var faceBox3: SIMD4<Float>
+    var faceLightBoost: SIMD4<Float>
+}
+
 // MARK: - Shared Metal Context
 
 public final class MetalContext: @unchecked Sendable {
@@ -228,8 +244,12 @@ public final class MetalContext: @unchecked Sendable {
         encoder.dispatchThreads(gridSize, threadsPerThreadgroup: tgSize)
     }
 
-    /// Converts an RGBA16Float or RGBA8Unorm Metal texture into a CGImage in Display P3 or sRGB
-    public func makeCGImage(from texture: MTLTexture, useDisplayP3: Bool = true) -> CGImage? {
+    /// Converts an RGBA16Float or RGBA8Unorm Metal texture into an upright CGImage in Display P3 or sRGB
+    public func makeCGImage(
+        from texture: MTLTexture,
+        useDisplayP3: Bool = true,
+        exifOrientation: Int32 = 1
+    ) -> CGImage? {
         let csName = useDisplayP3 ? CGColorSpace.displayP3 : CGColorSpace.sRGB
         let cs = CGColorSpace(name: csName) ?? CGColorSpaceCreateDeviceRGB()
         guard let ciImg = CIImage(
@@ -239,20 +259,70 @@ public final class MetalContext: @unchecked Sendable {
             return nil
         }
         // Metal textures have top-left origin whereas CIImage expects bottom-left
-        let oriented = ciImg.transformed(
+        var oriented = ciImg.transformed(
             by: CGAffineTransform(scaleX: 1, y: -1)
                 .translatedBy(x: 0, y: -CGFloat(texture.height))
         )
+        if exifOrientation != 1 {
+            oriented = oriented.oriented(forExifOrientation: exifOrientation)
+            let ext = oriented.extent
+            oriented = oriented.transformed(by: CGAffineTransform(translationX: -ext.minX, y: -ext.minY))
+        }
         return ciContext.createCGImage(
             oriented,
-            from: CGRect(x: 0, y: 0, width: texture.width, height: texture.height),
+            from: CGRect(x: 0, y: 0, width: oriented.extent.width, height: oriented.extent.height),
             format: .RGBA8,
             colorSpace: cs
         )
     }
 
-    /// Converts a grayscale gain map texture into a linear single-channel CGImage for ISO 21496-1 Ultra HDR
-    public func makeGrayscaleGainMapCGImage(from texture: MTLTexture) -> CGImage? {
+    /// Rotates a Metal RGBA8Unorm texture into an upright Metal texture matching exifOrientation
+    public func makeOrientedTexture(
+        from texture: MTLTexture,
+        exifOrientation: Int32,
+        useDisplayP3: Bool = true
+    ) -> MTLTexture {
+        guard exifOrientation != 1 else { return texture }
+        let csName = useDisplayP3 ? CGColorSpace.displayP3 : CGColorSpace.sRGB
+        let cs = CGColorSpace(name: csName) ?? CGColorSpaceCreateDeviceRGB()
+        guard let ciImg = CIImage(mtlTexture: texture, options: [.colorSpace: cs]) else {
+            return texture
+        }
+        var oriented = ciImg.transformed(
+            by: CGAffineTransform(scaleX: 1, y: -1)
+                .translatedBy(x: 0, y: -CGFloat(texture.height))
+        ).oriented(forExifOrientation: exifOrientation)
+        let ext = oriented.extent
+        oriented = oriented.transformed(by: CGAffineTransform(translationX: -ext.minX, y: -ext.minY))
+        // Flip back to Metal top-left origin before rendering into MTLTexture
+        let metalAligned = oriented.transformed(
+            by: CGAffineTransform(scaleX: 1, y: -1)
+                .translatedBy(x: 0, y: -ext.height)
+        )
+
+        let outW = max(Int(round(ext.width)), 1)
+        let outH = max(Int(round(ext.height)), 1)
+        guard let dst = makeTexture(width: outW, height: outH, pixelFormat: texture.pixelFormat),
+              let cmdBuf = commandQueue.makeCommandBuffer() else {
+            return texture
+        }
+        ciContext.render(
+            metalAligned,
+            to: dst,
+            commandBuffer: cmdBuf,
+            bounds: CGRect(x: 0, y: 0, width: outW, height: outH),
+            colorSpace: cs
+        )
+        cmdBuf.commit()
+        cmdBuf.waitUntilCompleted()
+        return dst
+    }
+
+    /// Converts a grayscale gain map texture into an upright linear single-channel CGImage for ISO 21496-1 Ultra HDR
+    public func makeGrayscaleGainMapCGImage(
+        from texture: MTLTexture,
+        exifOrientation: Int32 = 1
+    ) -> CGImage? {
         let grayCS = CGColorSpace(name: CGColorSpace.linearGray) ?? CGColorSpaceCreateDeviceGray()
         guard let ciImg = CIImage(
             mtlTexture: texture,
@@ -260,13 +330,18 @@ public final class MetalContext: @unchecked Sendable {
         ) else {
             return nil
         }
-        let oriented = ciImg.transformed(
+        var oriented = ciImg.transformed(
             by: CGAffineTransform(scaleX: 1, y: -1)
                 .translatedBy(x: 0, y: -CGFloat(texture.height))
         )
+        if exifOrientation != 1 {
+            oriented = oriented.oriented(forExifOrientation: exifOrientation)
+            let ext = oriented.extent
+            oriented = oriented.transformed(by: CGAffineTransform(translationX: -ext.minX, y: -ext.minY))
+        }
         return ciContext.createCGImage(
             oriented,
-            from: CGRect(x: 0, y: 0, width: texture.width, height: texture.height),
+            from: CGRect(x: 0, y: 0, width: oriented.extent.width, height: oriented.extent.height),
             format: .L8,
             colorSpace: grayCS
         )

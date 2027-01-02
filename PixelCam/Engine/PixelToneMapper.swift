@@ -34,7 +34,8 @@ public final class PixelToneMapper: @unchecked Sendable {
         brightnessSliderEV: Float,
         shadowSlider: Float,
         useDisplayP3: Bool,
-        generateUltraHDRGainMap: Bool
+        generateUltraHDRGainMap: Bool,
+        exifOrientation: Int32 = 1
     ) throws -> ToneMappedOutput {
         let width = linearHDRTexture.width
         let height = linearHDRTexture.height
@@ -171,13 +172,24 @@ public final class PixelToneMapper: @unchecked Sendable {
             cmd.waitUntilCompleted()
         }
 
-        guard let sdrCG = context.makeCGImage(from: sdrTex, useDisplayP3: useDisplayP3) else {
+        let uprightSDRTex = context.makeOrientedTexture(
+            from: sdrTex,
+            exifOrientation: exifOrientation,
+            useDisplayP3: useDisplayP3
+        )
+        guard let sdrCG = context.makeCGImage(
+            from: sdrTex,
+            useDisplayP3: useDisplayP3,
+            exifOrientation: exifOrientation
+        ) else {
             throw PixelPipelineError.commandEncodingFailed
         }
-        let gainCG = generateUltraHDRGainMap ? context.makeGrayscaleGainMapCGImage(from: gainTex) : nil
+        let gainCG = generateUltraHDRGainMap
+            ? context.makeGrayscaleGainMapCGImage(from: gainTex, exifOrientation: exifOrientation)
+            : nil
 
         return ToneMappedOutput(
-            sdrTexture: sdrTex,
+            sdrTexture: uprightSDRTex,
             gainMapTexture: gainTex,
             sdrCGImage: sdrCG,
             gainMapCGImage: gainCG

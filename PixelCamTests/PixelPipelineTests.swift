@@ -95,4 +95,32 @@ final class PixelPipelineTests: XCTestCase {
         let stamp = PhotoOutputSaver.pixelTimestampFilename(date: date)
         XCTAssertEqual(stamp, "20250101_000000000")
     }
+
+    @MainActor
+    func testNeuralEnhancementConfigAndReportSummary() throws {
+        let store = PixelSettingsStore()
+        store.resetAllSettings()
+        XCTAssertTrue(store.neuralAI.enabled)
+        store.neuralAI.strength = 0.85
+        store.neuralAI.faceRelighting = true
+
+        let exported = try store.exportConfigJSON(name: "AI Portrait Profile")
+        store.neuralAI.enabled = false
+        store.neuralAI.strength = 0.2
+
+        _ = try store.importConfigJSON(exported)
+        XCTAssertTrue(store.neuralAI.enabled)
+        XCTAssertEqual(store.neuralAI.strength, 0.85, accuracy: 0.001)
+
+        let report = NeuralEnhanceReport(
+            wasApplied: true,
+            engineName: "PixelDetailNet + ANE",
+            detectedScenes: ["Sky", "Nature"],
+            faceCount: 1,
+            subjectSegmented: true,
+            inferenceTimeMs: 132,
+            strengthApplied: 0.85
+        )
+        XCTAssertEqual(report.badgeSummary, "Face Light • Subject • Sky")
+    }
 }

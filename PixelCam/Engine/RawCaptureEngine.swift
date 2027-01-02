@@ -282,11 +282,18 @@ public final class RawCaptureEngine: NSObject, @unchecked Sendable {
         resolution: ResolutionOption,
         enableDepthAndMatte: Bool,
         flash: FlashOption,
+        rotationAngle: CGFloat = 90,
+        fallbackExifOrientation: Int32 = 6,
         progressHandler: @escaping @Sendable (Double) -> Void,
         completion: @escaping @Sendable (Result<[RawBurstFrame], Error>) -> Void
     ) {
         sessionQueue.async { [weak self] in
             guard let self else { return }
+
+            if let photoConn = self.photoOutput.connection(with: .video),
+               photoConn.isVideoRotationAngleSupported(rotationAngle) {
+                photoConn.videoRotationAngle = rotationAngle
+            }
 
             // Find pure Bayer RAW pixel format (explicitly excluding Apple ProRAW so we bypass Apple's ISP!)
             let bayerFormat = self.photoOutput.availableRawPhotoPixelFormatTypes.first { format in
@@ -308,6 +315,7 @@ public final class RawCaptureEngine: NSObject, @unchecked Sendable {
                     maxDimensions: targetMaxDims,
                     enableDepth: enableDepthAndMatte,
                     flash: flash,
+                    fallbackExifOrientation: fallbackExifOrientation,
                     collected: [],
                     totalExpected: totalFrames,
                     progressHandler: progressHandler,
@@ -473,6 +481,7 @@ public final class RawCaptureEngine: NSObject, @unchecked Sendable {
         maxDimensions: CMVideoDimensions,
         enableDepth: Bool,
         flash: FlashOption,
+        fallbackExifOrientation: Int32,
         collected: [RawBurstFrame],
         totalExpected: Int,
         progressHandler: @escaping @Sendable (Double) -> Void,
@@ -512,7 +521,8 @@ public final class RawCaptureEngine: NSObject, @unchecked Sendable {
             expectedCount: batchCount,
             evOffsets: batchOffsets,
             fallbackISO: isoSnapshot,
-            fallbackDuration: durSnapshot
+            fallbackDuration: durSnapshot,
+            fallbackExifOrientation: fallbackExifOrientation
         ) { [weak self] batchResult in
             guard let self else { return }
             self.sessionQueue.async {
@@ -530,6 +540,7 @@ public final class RawCaptureEngine: NSObject, @unchecked Sendable {
                             maxDimensions: maxDimensions,
                             enableDepth: false, // Depth already captured on first bracket
                             flash: .off,
+                            fallbackExifOrientation: fallbackExifOrientation,
                             collected: combined,
                             totalExpected: totalExpected,
                             progressHandler: progressHandler,
@@ -669,6 +680,7 @@ private final class RawBurstCaptureDelegate: NSObject, AVCapturePhotoCaptureDele
     private let evOffsets: [Float]
     private let fallbackISO: Float
     private let fallbackDuration: Double
+    private let fallbackExifOrientation: Int32
     private let completion: (Result<[RawBurstFrame], Error>) -> Void
 
     private var collected: [RawBurstFrame] = []
@@ -679,12 +691,14 @@ private final class RawBurstCaptureDelegate: NSObject, AVCapturePhotoCaptureDele
         evOffsets: [Float],
         fallbackISO: Float,
         fallbackDuration: Double,
+        fallbackExifOrientation: Int32,
         completion: @escaping (Result<[RawBurstFrame], Error>) -> Void
     ) {
         self.expectedCount = expectedCount
         self.evOffsets = evOffsets
         self.fallbackISO = fallbackISO
         self.fallbackDuration = fallbackDuration
+        self.fallbackExifOrientation = fallbackExifOrientation
         self.completion = completion
     }
 
@@ -706,6 +720,8 @@ private final class RawBurstCaptureDelegate: NSObject, AVCapturePhotoCaptureDele
             fallbackISO: fallbackISO,
             fallbackDuration: fallbackDuration
         )
+        let rawOrient = (photo.metadata[kCGImagePropertyOrientation as String] as? NSNumber)?.int32Value
+            ?? fallbackExifOrientation
         let evBias = collected.count < evOffsets.count ? evOffsets[collected.count] : 0.0
 
         let frame = RawBurstFrame(
@@ -719,6 +735,7 @@ private final class RawBurstCaptureDelegate: NSObject, AVCapturePhotoCaptureDele
             whiteLevel: meta.whiteLevel,
             wbGains: meta.wbGains,
             colorMatrix: meta.colorMatrix,
+            exifOrientation: rawOrient,
             depthData: photo.depthData,
             portraitMatte: photo.portraitEffectsMatte
         )

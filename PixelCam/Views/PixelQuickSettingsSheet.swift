@@ -189,6 +189,17 @@ struct PixelQuickSettingsSheet: View {
                 ) { settings.hdrPlusMode = .hdrPlusEnhanced }
             }
 
+            quickRow(title: "Pixel AI", icon: "sparkles") {
+                optionChip(
+                    label: "On (ANE)",
+                    isSelected: settings.neuralAI.enabled
+                ) { settings.neuralAI.enabled = true }
+                optionChip(
+                    label: "Off",
+                    isSelected: !settings.neuralAI.enabled
+                ) { settings.neuralAI.enabled = false }
+            }
+
             // Quick Pixel Rendering Profile Switcher
             VStack(alignment: .leading, spacing: 8) {
                 HStack(spacing: 6) {

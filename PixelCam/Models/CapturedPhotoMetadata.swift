@@ -2,8 +2,8 @@
 //  CapturedPhotoMetadata.swift
 //  PixelCam
 //
-//  Telemetry & EXIF metadata recorded for each computational capture, enabling
-//  Pixel-style inspector review and non-destructive profile re-rendering.
+//  Telemetry & EXIF metadata recorded for each computational capture, including
+//  Before/After AI preview images and ANE neural enhancement telemetry.
 //
 
 import Foundation
@@ -13,6 +13,7 @@ public struct CapturedPhotoItem: Identifiable {
     public let id: UUID
     public let timestamp: Date
     public let previewImage: UIImage
+    public let beforeAIImage: UIImage?
     public let fullSizeSDRImage: CGImage
     public let hdrGainMap: CGImage?
     public let rawLinearTextureKey: String?
@@ -23,6 +24,7 @@ public struct CapturedPhotoItem: Identifiable {
         id: UUID = UUID(),
         timestamp: Date = Date(),
         previewImage: UIImage,
+        beforeAIImage: UIImage? = nil,
         fullSizeSDRImage: CGImage,
         hdrGainMap: CGImage?,
         rawLinearTextureKey: String? = nil,
@@ -32,6 +34,7 @@ public struct CapturedPhotoItem: Identifiable {
         self.id = id
         self.timestamp = timestamp
         self.previewImage = previewImage
+        self.beforeAIImage = beforeAIImage
         self.fullSizeSDRImage = fullSizeSDRImage
         self.hdrGainMap = hdrGainMap
         self.rawLinearTextureKey = rawLinearTextureKey
@@ -57,6 +60,7 @@ public struct CaptureTelemetry: Codable, Sendable {
     public let processingTimeMs: Int
     public let estimatedSNRBoostDB: Float
     public let astrophotographyTriggered: Bool
+    public let neuralReport: NeuralEnhanceReport
 
     public var shutterDisplay: String {
         if exposureDurationSeconds >= 0.8 {

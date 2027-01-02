@@ -8,6 +8,7 @@
 
 import SwiftUI
 import UIKit
+import UniformTypeIdentifiers
 
 struct PixelSettingsView: View {
     @ObservedObject var viewModel: PixelCameraViewModel
@@ -16,12 +17,96 @@ struct PixelSettingsView: View {
 
     @State private var showResetAlert = false
     @State private var showConfigSheet = false
+    @State private var showCoreMLImporter = false
+    @State private var coreMLImportMessage: String?
     @State private var configTextBuffer = ""
     @State private var configFeedbackMessage: String?
 
     var body: some View {
         NavigationStack {
             List {
+                // MARK: - On-Device Pixel Neural AI (Apple Neural Engine + MPSGraph)
+                Section {
+                    Toggle("Pixel AI Post-Enhancement", isOn: $settings.neuralAI.enabled)
+
+                    if settings.neuralAI.enabled {
+                        VStack(alignment: .leading, spacing: 6) {
+                            HStack {
+                                Text("AI Enhancement Strength")
+                                    .font(PixelTheme.labelFont(14, weight: .medium))
+                                Spacer()
+                                Text("\(Int(round(settings.neuralAI.strength * 100)))%")
+                                    .font(PixelTheme.monoTelemetryFont(12))
+                                    .foregroundColor(PixelTheme.pixelGold)
+                            }
+                            Slider(
+                                value: Binding(
+                                    get: { Double(settings.neuralAI.strength) },
+                                    set: { settings.neuralAI.strength = Float($0) }
+                                ),
+                                in: 0.1...1.0
+                            )
+                            .tint(PixelTheme.pixelGold)
+                        }
+
+                        VStack(alignment: .leading, spacing: 6) {
+                            HStack {
+                                Text("Neural Detail Recovery (PixelDetailNet)")
+                                    .font(PixelTheme.labelFont(14, weight: .medium))
+                                Spacer()
+                                Text("\(Int(round(settings.neuralAI.neuralDetailBoost * 100)))%")
+                                    .font(PixelTheme.monoTelemetryFont(12))
+                                    .foregroundColor(PixelTheme.accentPrimary)
+                            }
+                            Slider(
+                                value: Binding(
+                                    get: { Double(settings.neuralAI.neuralDetailBoost) },
+                                    set: { settings.neuralAI.neuralDetailBoost = Float($0) }
+                                ),
+                                in: 0.0...1.0
+                            )
+                            .tint(PixelTheme.accentPrimary)
+                        }
+
+                        Toggle("Portrait Light (Backlit Face Relight)", isOn: $settings.neuralAI.faceRelighting)
+                        Toggle("Semantic Sky & Scene AI", isOn: $settings.neuralAI.skyAndSceneAI)
+                        Toggle("Salient Subject Clarity Pop", isOn: $settings.neuralAI.subjectPop)
+
+                        HStack {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Active Neural Engine")
+                                    .font(PixelTheme.labelFont(13.5, weight: .medium))
+                                Text(viewModel.customAIModelName ?? "Built-in PixelDetailNet + ANE Semantic")
+                                    .font(.caption)
+                                    .foregroundColor(PixelTheme.pixelGold)
+                            }
+                            Spacer()
+                            if viewModel.customAIModelName != nil {
+                                Button("Reset") {
+                                    viewModel.removeCustomCoreMLModel()
+                                }
+                                .font(.caption.bold())
+                            } else {
+                                Button("Import Core ML") {
+                                    showCoreMLImporter = true
+                                }
+                                .font(.caption.bold())
+                                .foregroundColor(PixelTheme.accentPrimary)
+                            }
+                        }
+
+                        if let msg = coreMLImportMessage {
+                            Text(msg)
+                                .font(.caption)
+                                .foregroundColor(PixelTheme.pixelGreen)
+                        }
+                    }
+                } header: {
+                    Text("PIXEL NEURAL AI (ON-DEVICE ANE)")
+                } footer: {
+                    Text("Runs 100% on-device after HDR+ merge using Apple Neural Engine semantic segmentation (faces, sky, subject) + PixelDetailNet Zero-DCE++ CNN.")
+                }
+
                 // MARK: - Pixel Computational Engine ("Better than GCam")
                 Section {
                     NavigationLink {
@@ -211,6 +296,25 @@ struct PixelSettingsView: View {
                         }
                     }
                 )
+            }
+            .fileImporter(
+                isPresented: $showCoreMLImporter,
+                allowedContentTypes: [.item, .package, .folder],
+                allowsMultipleSelection: false
+            ) { result in
+                switch result {
+                case .success(let urls):
+                    if let url = urls.first {
+                        do {
+                            try viewModel.importCustomCoreMLModel(from: url)
+                            coreMLImportMessage = "Loaded Core ML model on ANE!"
+                        } catch {
+                            coreMLImportMessage = "Failed to load model: \(error.localizedDescription)"
+                        }
+                    }
+                case .failure(let err):
+                    coreMLImportMessage = err.localizedDescription
+                }
             }
         }
         .preferredColorScheme(.dark)

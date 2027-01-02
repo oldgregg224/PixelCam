@@ -2,10 +2,12 @@
 //  PixelPhotoReviewView.swift
 //  PixelCam
 //
-//  Built-in Pixel Photo Reviewer & Non-Destructive Look Studio:
+//  Built-in Pixel Photo Reviewer & Non-Destructive AI Look Studio:
 //   - Full-screen pinch-to-zoom preview
-//   - Computational HDR+ telemetry card (merged frames, SNR boost, EXIF, Ultra HDR)
-//   - Instant GPU re-render with any iconic Pixel Look profile directly from the merged linear RAW!
+//   - Instant Before / After AI comparison (toggle button OR press-and-hold on image)
+//   - Live AI Strength slider (0% - 100%) re-running ANE Semantic + PixelDetailNet
+//   - Computational HDR+ & ANE AI telemetry card
+//   - Instant GPU re-render across iconic Pixel Look profiles from cached linear RAW
 //
 
 import SwiftUI
@@ -15,24 +17,43 @@ struct PixelPhotoReviewView: View {
     let item: CapturedPhotoItem
     @Environment(\.dismiss) private var dismiss
 
-    @State private var displayedImage: UIImage
+    @State private var afterImage: UIImage
+    @State private var beforeImage: UIImage?
     @State private var activeProfile: PixelLookProfile
+    @State private var aiStrength: Float
+    @State private var showBeforeToggle = false
+    @State private var isHoldingBefore = false
     @State private var showTelemetry = true
     @State private var zoomScale: CGFloat = 1.0
 
     init(viewModel: PixelCameraViewModel, item: CapturedPhotoItem) {
         self.viewModel = viewModel
         self.item = item
-        self._displayedImage = State(initialValue: item.previewImage)
+        self._afterImage = State(initialValue: item.previewImage)
+        self._beforeImage = State(initialValue: item.beforeAIImage)
         self._activeProfile = State(initialValue: item.metadata.profileUsed)
+        self._aiStrength = State(initialValue: item.metadata.neuralReport.wasApplied
+            ? item.metadata.neuralReport.strengthApplied
+            : viewModel.settings.neuralAI.strength)
+    }
+
+    private var showingBefore: Bool {
+        (showBeforeToggle || isHoldingBefore) && beforeImage != nil
+    }
+
+    private var activeDisplayImage: UIImage {
+        if showingBefore, let before = beforeImage {
+            return before
+        }
+        return afterImage
     }
 
     var body: some View {
         ZStack {
             Color.black.ignoresSafeArea()
 
-            // Full-screen zoomable photo
-            Image(uiImage: displayedImage)
+            // Full-screen zoomable photo + Hold-to-Compare Before AI
+            Image(uiImage: activeDisplayImage)
                 .resizable()
                 .scaledToFit()
                 .scaleEffect(zoomScale)
@@ -50,6 +71,27 @@ struct PixelPhotoReviewView: View {
                         zoomScale = zoomScale > 1.2 ? 1.0 : 2.5
                     }
                 }
+                .onLongPressGesture(minimumDuration: 0.15, maximumDistance: 40, pressing: { pressing in
+                    if beforeImage != nil {
+                        isHoldingBefore = pressing
+                    }
+                }, perform: {})
+
+            // Floating Before / After indicator pill while comparing
+            if showingBefore {
+                VStack {
+                    Text("BEFORE AI (HDR+ RAW)")
+                        .font(PixelTheme.monoTelemetryFont(11))
+                        .foregroundColor(.white)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6)
+                        .background(Color.black.opacity(0.75), in: Capsule())
+                        .overlay(Capsule().stroke(Color.white.opacity(0.25), lineWidth: 1))
+                        .padding(.top, 64)
+                    Spacer()
+                }
+                .allowsHitTesting(false)
+            }
 
             VStack {
                 // Top Bar
@@ -67,14 +109,14 @@ struct PixelPhotoReviewView: View {
                     Spacer()
 
                     HStack(spacing: 6) {
+                        if item.metadata.neuralReport.wasApplied {
+                            badge("AI • \(item.metadata.neuralReport.badgeSummary)", color: PixelTheme.pixelGold)
+                        }
                         if item.metadata.ultraHDRActive {
                             badge("Ultra HDR", color: PixelTheme.accentPrimary)
                         }
                         if item.metadata.superResActive {
-                            badge("Super Res", color: PixelTheme.pixelGold)
-                        }
-                        if item.metadata.rawSaved {
-                            badge("DNG + HEIF", color: PixelTheme.pixelGreen)
+                            badge("Super Res", color: PixelTheme.pixelGreen)
                         }
                     }
 
@@ -97,20 +139,63 @@ struct PixelPhotoReviewView: View {
 
                 Spacer()
 
-                // Bottom Computational Telemetry + Live Profile Re-Render Strip
-                VStack(spacing: 12) {
+                // Bottom Computational Telemetry + AI Before/After & Live Profile Re-Render Studio
+                VStack(spacing: 10) {
                     if showTelemetry {
                         telemetryCard
                             .transition(.move(edge: .bottom).combined(with: .opacity))
                     }
 
-                    // Instant Non-Destructive Pixel Look Re-Renderer
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text("RE-RENDER FROM LINEAR HDR+ RAW")
-                            .font(.system(size: 10, weight: .bold, design: .rounded))
-                            .foregroundColor(PixelTheme.onSurfaceVariant)
-                            .padding(.horizontal, 16)
+                    // Pixel AI Before/After Toggle & Live Strength Studio
+                    VStack(spacing: 10) {
+                        HStack(spacing: 10) {
+                            // Before / After Toggle Button
+                            if beforeImage != nil {
+                                Button {
+                                    PixelHaptics.tick()
+                                    showBeforeToggle.toggle()
+                                } label: {
+                                    HStack(spacing: 5) {
+                                        Image(systemName: showBeforeToggle ? "eye.slash" : "sparkles")
+                                            .font(.system(size: 11, weight: .bold))
+                                        Text(showBeforeToggle ? "Before AI" : "AI Enhanced")
+                                            .font(PixelTheme.labelFont(12, weight: .bold))
+                                    }
+                                    .foregroundColor(showBeforeToggle ? PixelTheme.onSurface : .black)
+                                    .padding(.horizontal, 12)
+                                    .padding(.vertical, 6)
+                                    .background(
+                                        Capsule().fill(showBeforeToggle ? PixelTheme.surfaceHigh : PixelTheme.pixelGold)
+                                    )
+                                }
+                            }
 
+                            HStack(spacing: 6) {
+                                Text("AI")
+                                    .font(PixelTheme.monoTelemetryFont(11))
+                                    .foregroundColor(PixelTheme.pixelGold)
+                                Slider(
+                                    value: Binding(
+                                        get: { Double(aiStrength) },
+                                        set: { aiStrength = Float($0) }
+                                    ),
+                                    in: 0.0...1.0,
+                                    onEditingChanged: { editing in
+                                        if !editing {
+                                            applyRerender(profile: activeProfile, strength: aiStrength)
+                                        }
+                                    }
+                                )
+                                .tint(PixelTheme.pixelGold)
+                                Text("\(Int(round(aiStrength * 100)))%")
+                                    .font(PixelTheme.monoTelemetryFont(11))
+                                    .foregroundColor(PixelTheme.onSurfaceVariant)
+                                    .frame(width: 34, alignment: .trailing)
+                            }
+                        }
+                        .padding(.horizontal, 16)
+
+                        // Instant Non-Destructive Pixel Look Profile Strip
                         ScrollView(.horizontal, showsIndicators: false) {
                             HStack(spacing: 8) {
                                 ForEach(PixelLookProfile.allCases.filter { $0 != .custom }) { profile in
@@ -118,9 +203,7 @@ struct PixelPhotoReviewView: View {
                                     Button {
                                         PixelHaptics.tick()
                                         activeProfile = profile
-                                        if let rerendered = viewModel.rerenderPhoto(item, withProfile: profile) {
-                                            displayedImage = rerendered
-                                        }
+                                        applyRerender(profile: profile, strength: aiStrength)
                                     } label: {
                                         Text(profile.rawValue)
                                             .font(PixelTheme.labelFont(12.5, weight: .semibold))
@@ -136,12 +219,25 @@ struct PixelPhotoReviewView: View {
                             .padding(.horizontal, 16)
                         }
                     }
-                    .padding(.vertical, 10)
-                    .background(PixelTheme.surfaceLow.opacity(0.92), in: RoundedRectangle(cornerRadius: 24, style: .continuous))
+                    .padding(.vertical, 12)
+                    .background(PixelTheme.surfaceLow.opacity(0.94), in: RoundedRectangle(cornerRadius: 24, style: .continuous))
                     .padding(.horizontal, 12)
                 }
                 .padding(.bottom, 16)
             }
+        }
+    }
+
+    private func applyRerender(profile: PixelLookProfile, strength: Float) {
+        showBeforeToggle = false
+        if let result = viewModel.rerenderPhoto(
+            item,
+            withProfile: profile,
+            aiEnabled: strength > 0.01,
+            aiStrength: strength
+        ) {
+            afterImage = result.after
+            beforeImage = result.before
         }
     }
 
@@ -153,12 +249,18 @@ struct PixelPhotoReviewView: View {
                     .font(PixelTheme.labelFont(13.5, weight: .bold))
                     .foregroundColor(PixelTheme.onSurface)
                 Spacer()
-                Text("\(m.processingTimeMs) ms")
-                    .font(PixelTheme.monoTelemetryFont(11))
-                    .foregroundColor(PixelTheme.accentPrimary)
+                if m.neuralReport.wasApplied {
+                    Text("AI \(m.neuralReport.inferenceTimeMs)ms • Total \(m.processingTimeMs)ms")
+                        .font(PixelTheme.monoTelemetryFont(10.5))
+                        .foregroundColor(PixelTheme.pixelGold)
+                } else {
+                    Text("\(m.processingTimeMs) ms")
+                        .font(PixelTheme.monoTelemetryFont(11))
+                        .foregroundColor(PixelTheme.accentPrimary)
+                }
             }
 
-            HStack(spacing: 14) {
+            HStack(spacing: 12) {
                 statPill(label: "FRAMES", value: "\(m.mergedFrameCount) RAW")
                 statPill(label: "SNR GAIN", value: String(format: "+%.1f dB", m.estimatedSNRBoostDB))
                 statPill(label: "EXPOSURE", value: "\(m.shutterDisplay) • ISO \(Int(m.iso))")
@@ -180,7 +282,7 @@ struct PixelPhotoReviewView: View {
                 .font(.system(size: 9, weight: .bold, design: .rounded))
                 .foregroundColor(PixelTheme.onSurfaceVariant)
             Text(value)
-                .font(PixelTheme.monoTelemetryFont(11))
+                .font(PixelTheme.monoTelemetryFont(10.5))
                 .foregroundColor(PixelTheme.onSurface)
         }
     }
@@ -189,6 +291,7 @@ struct PixelPhotoReviewView: View {
         Text(text)
             .font(.system(size: 10, weight: .heavy, design: .rounded))
             .foregroundColor(.black)
+            .lineLimit(1)
             .padding(.horizontal, 9)
             .padding(.vertical, 4)
             .background(color, in: Capsule())

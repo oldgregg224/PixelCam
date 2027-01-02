@@ -27,6 +27,7 @@ public final class PixelCameraViewModel: NSObject, ObservableObject {
     private let toneMapper: PixelToneMapper?
     private let portraitEngine: PortraitDepthEngine?
     private let motionEngine: MotionModeEngine?
+    private let neuralEnhancer: PixelNeuralEnhancer?
     private let photoSaver: PhotoOutputSaver?
     private let locationManager = CLLocationManager()
 
@@ -78,13 +79,14 @@ public final class PixelCameraViewModel: NSObject, ObservableObject {
     @Published public var isRecordingVideo: Bool = false
     @Published public var videoElapsedSeconds: Int = 0
     @Published public var shutterFlashOpacity: Double = 0.0
+    @Published public var customAIModelName: String? = nil
 
     // MARK: - Gallery / Last Capture & Non-Destructive Linear Cache
     @Published public var capturedGallery: [CapturedPhotoItem] = []
     @Published public var selectedReviewItem: CapturedPhotoItem? = nil
     @Published public var permissionDeniedMessage: String? = nil
 
-    private var cachedLinearTextures: [String: MTLTexture] = [:]
+    private var cachedLinearTextures: [String: (texture: MTLTexture, exifOrientation: Int32)] = [:]
     private var videoTimer: Timer?
     private var focusHideTask: Task<Void, Never>?
     private var lastLocation: CLLocation?
@@ -130,12 +132,14 @@ public final class PixelCameraViewModel: NSObject, ObservableObject {
             self.toneMapper = PixelToneMapper(context: ctx)
             self.portraitEngine = PortraitDepthEngine(context: ctx)
             self.motionEngine = MotionModeEngine(context: ctx)
+            self.neuralEnhancer = PixelNeuralEnhancer(context: ctx)
             self.photoSaver = PhotoOutputSaver(ciContext: ctx.ciContext)
         } else {
             self.hdrPipeline = nil
             self.toneMapper = nil
             self.portraitEngine = nil
             self.motionEngine = nil
+            self.neuralEnhancer = nil
             self.photoSaver = nil
         }
 
@@ -143,6 +147,19 @@ public final class PixelCameraViewModel: NSObject, ObservableObject {
         captureEngine.delegate = self
         locationManager.delegate = self
         locationManager.desiredAccuracy = kCLLocationAccuracyBest
+    }
+
+    public func importCustomCoreMLModel(from url: URL) throws {
+        guard let neuralEnhancer else { return }
+        let didAccess = url.startAccessingSecurityScopedResource()
+        defer { if didAccess { url.stopAccessingSecurityScopedResource() } }
+        let name = try neuralEnhancer.loadCustomCoreMLModel(from: url)
+        customAIModelName = name
+    }
+
+    public func removeCustomCoreMLModel() {
+        neuralEnhancer?.clearCustomCoreMLModel()
+        customAIModelName = nil
     }
 
     // MARK: - Lifecycle
@@ -439,6 +456,29 @@ public final class PixelCameraViewModel: NSObject, ObservableObject {
         let wbShift = whiteBalanceSlider
         let aperture = portraitFStop
         let captureLocation = settings.saveLocation ? lastLocation : nil
+        let neuralConfig = settings.neuralAI
+        let neuralEnhancerRef = self.neuralEnhancer
+        let captureAngle = motionManager.captureRotationAngle
+        let backRawFallbackOrient = motionManager.backRawExifOrientation
+        let isFront = isFrontCamera
+        let mirrorFront = settings.mirrorFrontCamera
+        // VideoDataOutput frames are already rotated to 90° portrait; compute delta for landscape / mirror
+        let zslExifOrientation: Int32 = {
+            if isFront && !mirrorFront {
+                switch Int(captureAngle) {
+                case 0:   return 5
+                case 180: return 7
+                case 270: return 4
+                default:  return 2 // un-mirror portrait selfie
+                }
+            }
+            switch Int(captureAngle) {
+            case 0:   return 8 // phone turned landscape-left
+            case 180: return 6 // phone turned landscape-right
+            case 270: return 3 // upside-down
+            default:  return 1 // upright portrait
+            }
+        }()
         let startTime = Date()
 
         let plan = BurstCapturePlan.plan(
@@ -472,11 +512,20 @@ public final class PixelCameraViewModel: NSObject, ObservableObject {
                             brightnessSliderEV: brightnessEV,
                             shadowSlider: shadowAdj,
                             useDisplayP3: useP3,
-                            generateUltraHDRGainMap: useUltraHDR
+                            generateUltraHDRGainMap: useUltraHDR,
+                            exifOrientation: zslExifOrientation
+                        )
+                        let neuralResult = try? neuralEnhancerRef?.enhance(
+                            baseSDRTexture: output.sdrTexture,
+                            baseSDRImage: output.sdrCGImage,
+                            config: neuralConfig,
+                            useDisplayP3: useP3
                         )
                         await self?.finalizeCapturedOutput(
                             output: output,
+                            neuralResult: neuralResult,
                             linearTexture: stacked,
+                            linearExifOrientation: zslExifOrientation,
                             rawDNGData: nil,
                             mode: effectiveMode,
                             profile: profile,
@@ -502,7 +551,7 @@ public final class PixelCameraViewModel: NSObject, ObservableObject {
 
         // Branch 2: Zero-Shutter-Lag HDR+ Fast Burst (when HDR+ ZSL is selected in Photo mode)
         if effectiveMode == .photo && hdrMode == .hdrPlusZSL && !saveRaw {
-            let zslFrames = captureEngine.zslBuffer.snapshotBurst(maxFrames: min(tuning.frameCount, 9))
+            let zslFrames = captureEngine.zslBuffer.snapshotBurst(maxFrames: min(tuning.frameCount, 6))
             if !zslFrames.isEmpty {
                 Task.detached(priority: .userInitiated) { [weak self] in
                     do {
@@ -518,11 +567,20 @@ public final class PixelCameraViewModel: NSObject, ObservableObject {
                             brightnessSliderEV: brightnessEV,
                             shadowSlider: shadowAdj,
                             useDisplayP3: useP3,
-                            generateUltraHDRGainMap: useUltraHDR
+                            generateUltraHDRGainMap: useUltraHDR,
+                            exifOrientation: zslExifOrientation
+                        )
+                        let neuralResult = try? neuralEnhancerRef?.enhance(
+                            baseSDRTexture: output.sdrTexture,
+                            baseSDRImage: output.sdrCGImage,
+                            config: neuralConfig,
+                            useDisplayP3: useP3
                         )
                         await self?.finalizeCapturedOutput(
                             output: output,
+                            neuralResult: neuralResult,
                             linearTexture: merged.linearRGBTexture,
+                            linearExifOrientation: zslExifOrientation,
                             rawDNGData: nil,
                             mode: effectiveMode,
                             profile: profile,
@@ -556,6 +614,8 @@ public final class PixelCameraViewModel: NSObject, ObservableObject {
             resolution: settings.resolution,
             enableDepthAndMatte: effectiveMode == .portrait,
             flash: settings.flash,
+            rotationAngle: captureAngle,
+            fallbackExifOrientation: backRawFallbackOrient,
             progressHandler: { [weak self] prog in
                 Task { @MainActor in self?.captureProgress = prog }
             },
@@ -566,12 +626,14 @@ public final class PixelCameraViewModel: NSObject, ObservableObject {
                         var dngToSave: Data? = nil
                         var depthData: AVDepthData? = nil
                         var matte: AVPortraitEffectsMatte? = nil
+                        var resolvedOrientation: Int32 = backRawFallbackOrient
 
                         switch result {
                         case .success(let rawFrames):
                             dngToSave = saveRaw ? rawFrames.first?.rawDNGData : nil
                             depthData = rawFrames.first?.depthData
                             matte = rawFrames.first?.portraitMatte
+                            resolvedOrientation = rawFrames.first?.exifOrientation ?? backRawFallbackOrient
                             merged = try hdrPipeline.processRawBurst(
                                 frames: rawFrames,
                                 tuning: tuning,
@@ -580,12 +642,12 @@ public final class PixelCameraViewModel: NSObject, ObservableObject {
                                 whiteBalanceTempShift: wbShift,
                                 whiteBalanceTintShift: 0,
                                 progressHandler: { p in
-                                    Task { @MainActor in self?.captureProgress = 0.5 + p * 0.45 }
+                                    Task { @MainActor in self?.captureProgress = 0.5 + p * 0.40 }
                                 }
                             )
                         case .failure:
-                            // Automatic graceful fallback to ZSL ring buffer (e.g. front selfie camera)
-                            let fallbackFrames = zslBufferRef.snapshotBurst(maxFrames: 7)
+                            resolvedOrientation = zslExifOrientation
+                            let fallbackFrames = zslBufferRef.snapshotBurst(maxFrames: 6)
                             merged = try hdrPipeline.processZSLBurst(
                                 frames: fallbackFrames,
                                 tuning: tuning,
@@ -608,19 +670,36 @@ public final class PixelCameraViewModel: NSObject, ObservableObject {
                             finalLinear = try motionEngineRef.renderActionPan(colorTexture: finalLinear)
                         }
 
-                        // Pixel Multi-Scale Laplacian Tone Map + S-Curve + Ultra HDR Gain Map
+                        // Pixel Multi-Scale Laplacian Tone Map + S-Curve + Ultra HDR Gain Map (Upright!)
                         let output = try toneMapper.renderPixelLook(
                             linearHDRTexture: finalLinear,
                             tuning: tuning,
                             brightnessSliderEV: brightnessEV,
                             shadowSlider: shadowAdj,
                             useDisplayP3: useP3,
-                            generateUltraHDRGainMap: useUltraHDR
+                            generateUltraHDRGainMap: useUltraHDR,
+                            exifOrientation: resolvedOrientation
+                        )
+
+                        // Post-Capture Small On-Device AI Enhancement (runs on upright photo!)
+                        if neuralConfig.enabled {
+                            await MainActor.run {
+                                self?.captureProgress = 0.94
+                                self?.captureStatusBanner = "Enhancing with Pixel AI (ANE)..."
+                            }
+                        }
+                        let neuralResult = try? neuralEnhancerRef?.enhance(
+                            baseSDRTexture: output.sdrTexture,
+                            baseSDRImage: output.sdrCGImage,
+                            config: neuralConfig,
+                            useDisplayP3: useP3
                         )
 
                         await self?.finalizeCapturedOutput(
                             output: output,
+                            neuralResult: neuralResult,
                             linearTexture: finalLinear,
+                            linearExifOrientation: resolvedOrientation,
                             rawDNGData: dngToSave,
                             mode: effectiveMode,
                             profile: profile,
@@ -646,7 +725,9 @@ public final class PixelCameraViewModel: NSObject, ObservableObject {
 
     private func finalizeCapturedOutput(
         output: ToneMappedOutput,
+        neuralResult: NeuralEnhanceResult?,
         linearTexture: MTLTexture,
+        linearExifOrientation: Int32,
         rawDNGData: Data?,
         mode: CameraMode,
         profile: PixelLookProfile,
@@ -662,6 +743,9 @@ public final class PixelCameraViewModel: NSObject, ObservableObject {
         location: CLLocation?,
         saver: PhotoOutputSaver
     ) async {
+        let finalCGImage = neuralResult?.enhancedCGImage ?? output.sdrCGImage
+        let report = neuralResult?.report ?? .disabled
+
         let elapsedMs = Int(Date().timeIntervalSince(startTime) * 1000)
         let focalMM = Int(round(24.0 * Double(displayZoomFactor)))
         let telemetry = CaptureTelemetry(
@@ -676,15 +760,16 @@ public final class PixelCameraViewModel: NSObject, ObservableObject {
             exposureDurationSeconds: currentExposureDuration,
             focalLengthEquivalentMM: focalMM,
             apertureFNumber: mode == .portrait ? portraitFStop : 1.78,
-            width: output.sdrCGImage.width,
-            height: output.sdrCGImage.height,
+            width: finalCGImage.width,
+            height: finalCGImage.height,
             processingTimeMs: elapsedMs,
             estimatedSNRBoostDB: snrBoost,
-            astrophotographyTriggered: astro
+            astrophotographyTriggered: astro,
+            neuralReport: report
         )
 
         let assetID = try? await saver.savePhoto(
-            sdrImage: output.sdrCGImage,
+            sdrImage: finalCGImage,
             hdrGainMap: output.gainMapCGImage,
             rawDNGData: rawDNGData,
             saveHEIF: saveHEIF,
@@ -694,16 +779,18 @@ public final class PixelCameraViewModel: NSObject, ObservableObject {
         )
 
         let cacheKey = UUID().uuidString
-        // Keep up to 3 recent linear textures in GPU cache for instant profile re-rendering in Reviewer!
+        // Keep up to 3 recent linear textures in GPU cache for instant profile & AI re-rendering in Reviewer!
         if cachedLinearTextures.count >= 3, let firstKey = cachedLinearTextures.keys.first {
             cachedLinearTextures.removeValue(forKey: firstKey)
         }
-        cachedLinearTextures[cacheKey] = linearTexture
+        cachedLinearTextures[cacheKey] = (texture: linearTexture, exifOrientation: linearExifOrientation)
 
-        let uiImg = UIImage(cgImage: output.sdrCGImage)
+        let afterImg = UIImage(cgImage: finalCGImage)
+        let beforeImg = report.wasApplied ? UIImage(cgImage: output.sdrCGImage) : nil
         let item = CapturedPhotoItem(
-            previewImage: uiImg,
-            fullSizeSDRImage: output.sdrCGImage,
+            previewImage: afterImg,
+            beforeAIImage: beforeImg,
+            fullSizeSDRImage: finalCGImage,
             hdrGainMap: output.gainMapCGImage,
             rawLinearTextureKey: cacheKey,
             metadata: telemetry,
@@ -727,28 +814,47 @@ public final class PixelCameraViewModel: NSObject, ObservableObject {
         }
     }
 
-    /// Re-renders a recently captured HDR+ linear RAW texture with any Pixel Look profile in < 80ms!
+    /// Re-renders a recently captured HDR+ linear RAW texture with any Pixel Look profile & custom AI strength!
     public func rerenderPhoto(
         _ item: CapturedPhotoItem,
-        withProfile profile: PixelLookProfile
-    ) -> UIImage? {
+        withProfile profile: PixelLookProfile,
+        aiEnabled: Bool? = nil,
+        aiStrength: Float? = nil
+    ) -> (after: UIImage, before: UIImage)? {
         guard let key = item.rawLinearTextureKey,
-              let linearTex = cachedLinearTextures[key],
+              let cached = cachedLinearTextures[key],
               let toneMapper else {
             return nil
         }
         let tuning = profile.defaultTuning
         guard let out = try? toneMapper.renderPixelLook(
-            linearHDRTexture: linearTex,
+            linearHDRTexture: cached.texture,
             tuning: tuning,
             brightnessSliderEV: 0,
             shadowSlider: 0,
             useDisplayP3: settings.richColorP3,
-            generateUltraHDRGainMap: settings.ultraHDREnabled
+            generateUltraHDRGainMap: settings.ultraHDREnabled,
+            exifOrientation: cached.exifOrientation
         ) else {
             return nil
         }
-        return UIImage(cgImage: out.sdrCGImage)
+
+        let beforeUI = UIImage(cgImage: out.sdrCGImage)
+        var cfg = settings.neuralAI
+        if let enabled = aiEnabled { cfg.enabled = enabled }
+        if let strength = aiStrength { cfg.strength = strength }
+
+        if cfg.enabled && cfg.strength > 0.01,
+           let neuralEnhancer,
+           let aiOut = try? neuralEnhancer.enhance(
+                baseSDRTexture: out.sdrTexture,
+                baseSDRImage: out.sdrCGImage,
+                config: cfg,
+                useDisplayP3: settings.richColorP3
+           ) {
+            return (after: UIImage(cgImage: aiOut.enhancedCGImage), before: beforeUI)
+        }
+        return (after: beforeUI, before: beforeUI)
     }
 
     // MARK: - Video Recording Controls

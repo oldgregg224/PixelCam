@@ -124,6 +124,19 @@ struct ViewfinderPreviewParams {
     float4 peakingColorAndTime; // rgb = Focus peaking RGB, w = timeSeconds
 };
 
+struct NeuralEnhanceParams {
+    float  overallStrength;   // Master AI enhancement strength (0.0 - 1.0)
+    float  detailStrength;    // Neural detail residual gain (0.0 - 1.0)
+    float  skyPopStrength;    // ANE Sky semantic depth & cloud clarity (0.0 - 1.0)
+    float  subjectPopStrength;// ANE Salient foreground clarity & contrast (0.0 - 1.0)
+    float  faceRelightStrength;// ANE Portrait Light backlit face fill (0.0 - 1.0)
+    float  foliageVibrance;   // ANE Nature/Food adaptive vibrance (0.0 - 0.5)
+    float  nightShadowGate;   // Suppresses noise boost in dark night skies (0.0 - 1.0)
+    uint   faceCount;         // Number of valid detected faces (0 - 4)
+    float4 faceBoxes[4];      // Normalized face ellipses: (centerX, centerY, radiusX, radiusY)
+    float4 faceLightBoost;    // Per-face measured backlight deficit [0..1]
+};
+
 // MARK: - Helper Math Functions
 
 static inline float srgbEncode(float c) {
@@ -1117,3 +1130,106 @@ fragment float4 live_viewfinder_pixel_preview(
 
     return float4(rgb, 1.0f);
 }
+
+// MARK: - Stage 11: Full-Resolution ANE Semantic + MPSGraph PixelDetailNet Neural Fusion
+
+kernel void pixel_neural_semantic_enhance(
+    texture2d<float, access::read>  baseSDR       [[texture(0)]],
+    texture2d<float, access::read>  neuralGuide   [[texture(1)]], // rgb = detail residual [-1,1], a = Zero-DCE++ curve alpha
+    texture2d<float, access::read>  subjectMask   [[texture(2)]], // r8Unorm ANE foreground instance mask
+    texture2d<float, access::write> enhancedOut   [[texture(3)]],
+    constant NeuralEnhanceParams&   params        [[buffer(0)]],
+    uint2 gid [[thread_position_in_grid]])
+{
+    uint w = baseSDR.get_width();
+    uint h = baseSDR.get_height();
+    if (gid.x >= w || gid.y >= h) return;
+
+    float3 orig = clamp(baseSDR.read(gid).rgb, float3(0.0f), float3(1.0f));
+    if (params.overallStrength <= 0.001f) {
+        enhancedOut.write(float4(orig, 1.0f), gid);
+        return;
+    }
+
+    float2 uv = (float2(gid) + 0.5f) / float2(float(w), float(h));
+
+    // Bilinearly sample MPSGraph PixelDetailNet guide texture (rgb = detail residual, a = Zero-DCE++ alpha)
+    float2 gSize = float2(neuralGuide.get_width(), neuralGuide.get_height());
+    float2 gPos = uv * gSize - 0.5f;
+    int2 g0 = clamp(int2(floor(gPos)), int2(0), int2(gSize) - int2(1));
+    int2 g1 = clamp(g0 + int2(1), int2(0), int2(gSize) - int2(1));
+    float2 gf = clamp(gPos - float2(g0), float2(0.0f), float2(1.0f));
+
+    float4 n00 = neuralGuide.read(uint2(g0.x, g0.y));
+    float4 n10 = neuralGuide.read(uint2(g1.x, g0.y));
+    float4 n01 = neuralGuide.read(uint2(g0.x, g1.y));
+    float4 n11 = neuralGuide.read(uint2(g1.x, g1.y));
+    float4 neuralSample = mix(mix(n00, n10, gf.x), mix(n01, n11, gf.x), gf.y);
+
+    // Sample ANE Foreground Subject Mask
+    uint2 mCoord = uint2(clamp(
+        uv * float2(subjectMask.get_width(), subjectMask.get_height()),
+        float2(0.0f),
+        float2(float(subjectMask.get_width() - 1), float(subjectMask.get_height() - 1))
+    ));
+    float subjectAlpha = subjectMask.read(mCoord).r;
+
+    // 1. Apply Zero-DCE++ Neural Illumination Curve: I' = I + alpha * I * (1 - I)
+    //    Mathematically monotonic, never clips highlights or crushes blacks!
+    float luma = luminanceP3(orig);
+    float noiseGate = mix(1.0f, smoothstep(0.03f, 0.20f, luma), params.nightShadowGate);
+    float alphaCurve = clamp(neuralSample.a, -0.35f, 0.45f) * params.overallStrength * noiseGate;
+    float3 enhanced = orig + alphaCurve * orig * (1.0f - orig);
+
+    // 2. Apply Neural Detail Residual (stronger on ANE foreground subjects, gentle in flat skies)
+    float subjectDetailBoost = mix(0.65f, 1.30f, subjectAlpha * params.subjectPopStrength);
+    float3 detailResidual = neuralSample.rgb * params.detailStrength * params.overallStrength * subjectDetailBoost * noiseGate;
+    enhanced = clamp(enhanced + detailResidual, float3(0.0f), float3(1.0f));
+
+    // 3. ANE Semantic Sky Pop (upper frame blue/cyan sky detection when scene contains sky)
+    if (params.skyPopStrength > 0.01f) {
+        float skyHeightMask = 1.0f - smoothstep(0.45f, 0.80f, uv.y);
+        float blueDominance = smoothstep(0.04f, 0.22f, enhanced.b - max(enhanced.r, enhanced.g * 0.96f));
+        float skyMask = skyHeightMask * blueDominance * (1.0f - subjectAlpha);
+        // Deepen Pixel sky blues slightly while keeping clouds crisp white
+        float skyFactor = skyMask * params.skyPopStrength * params.overallStrength;
+        enhanced.r *= (1.0f - 0.08f * skyFactor);
+        enhanced.g *= (1.0f - 0.03f * skyFactor);
+        enhanced.b = clamp(enhanced.b * (1.0f + 0.04f * skyFactor), 0.0f, 1.0f);
+    }
+
+    // 4. ANE Portrait Light (Backlit Face Relighting) + Real Tone Skin Shield
+    float maxFaceWeight = 0.0f;
+    float faceFillGain = 0.0f;
+    uint faces = min(params.faceCount, 4u);
+    for (uint i = 0u; i < faces; ++i) {
+        float4 box = params.faceBoxes[i];
+        float2 d = (uv - box.xy) / max(box.zw, float2(0.01f));
+        float dist2 = dot(d, d);
+        float wFace = exp(-dist2 * 1.15f);
+        if (wFace > maxFaceWeight) {
+            maxFaceWeight = wFace;
+            faceFillGain = params.faceLightBoost[i];
+        }
+    }
+
+    if (maxFaceWeight > 0.01f && params.faceRelightStrength > 0.01f) {
+        // Soft radial Portrait Light fill tailored to face shadow deficit (never washes out bright faces)
+        float relight = maxFaceWeight * faceFillGain * params.faceRelightStrength * params.overallStrength;
+        float3 lit = enhanced + (relight * 0.38f) * enhanced * (1.0f - enhanced);
+        enhanced = clamp(lit, float3(0.0f), float3(1.0f));
+    }
+
+    // 5. ANE Subject Pop & Foliage/Food Vibrance (with Real Tone face protection)
+    float newL = luminanceP3(enhanced);
+    float3 chroma = enhanced - float3(newL);
+    float faceProtect = 1.0f - maxFaceWeight * 0.72f;
+    float satBoost = 1.0f + (params.foliageVibrance * 0.45f + subjectAlpha * params.subjectPopStrength * 0.08f) *
+                     params.overallStrength * faceProtect;
+    enhanced = clamp(float3(newL) + chroma * satBoost, float3(0.0f), float3(1.0f));
+
+    // Blend cleanly with overall strength
+    float3 finalRGB = mix(orig, enhanced, clamp(params.overallStrength, 0.0f, 1.0f));
+    enhancedOut.write(float4(finalRGB, 1.0f), gid);
+}
+
