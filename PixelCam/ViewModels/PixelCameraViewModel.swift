@@ -162,6 +162,10 @@ public final class PixelCameraViewModel: NSObject, ObservableObject {
         customAIModelName = nil
     }
 
+    public var activeNeuralEngineDisplayName: String {
+        customAIModelName ?? neuralEnhancer?.activeEngineDisplayName ?? "Built-in PixelDetailNet + ANE"
+    }
+
     // MARK: - Lifecycle
 
     public func onAppear() {
@@ -479,13 +483,14 @@ public final class PixelCameraViewModel: NSObject, ObservableObject {
             default:  return 1 // upright portrait
             }
         }()
+        let captureISO = currentISO
         let startTime = Date()
 
         let plan = BurstCapturePlan.plan(
             mode: effectiveMode,
             hdrPlusMode: hdrMode,
             tuning: tuning,
-            currentISO: currentISO,
+            currentISO: captureISO,
             isTripodStable: motionManager.isTripodStable,
             astroEnabled: settings.enableAstrophotography
         )
@@ -519,7 +524,8 @@ public final class PixelCameraViewModel: NSObject, ObservableObject {
                             baseSDRTexture: output.sdrTexture,
                             baseSDRImage: output.sdrCGImage,
                             config: neuralConfig,
-                            useDisplayP3: useP3
+                            useDisplayP3: useP3,
+                            iso: captureISO
                         )
                         await self?.finalizeCapturedOutput(
                             output: output,
@@ -574,7 +580,8 @@ public final class PixelCameraViewModel: NSObject, ObservableObject {
                             baseSDRTexture: output.sdrTexture,
                             baseSDRImage: output.sdrCGImage,
                             config: neuralConfig,
-                            useDisplayP3: useP3
+                            useDisplayP3: useP3,
+                            iso: captureISO
                         )
                         await self?.finalizeCapturedOutput(
                             output: output,
@@ -685,14 +692,15 @@ public final class PixelCameraViewModel: NSObject, ObservableObject {
                         if neuralConfig.enabled {
                             await MainActor.run {
                                 self?.captureProgress = 0.94
-                                self?.captureStatusBanner = "Enhancing with Pixel AI (ANE)..."
+                                self?.captureStatusBanner = "Enhancing with NAFNet + Apple ANE..."
                             }
                         }
                         let neuralResult = try? neuralEnhancerRef?.enhance(
                             baseSDRTexture: output.sdrTexture,
                             baseSDRImage: output.sdrCGImage,
                             config: neuralConfig,
-                            useDisplayP3: useP3
+                            useDisplayP3: useP3,
+                            iso: captureISO
                         )
 
                         await self?.finalizeCapturedOutput(

@@ -68,6 +68,58 @@ struct PixelSettingsView: View {
                             .tint(PixelTheme.accentPrimary)
                         }
 
+                        Toggle("NAFNet-SIDD Neural Denoise (ANE)", isOn: $settings.neuralAI.nafnetDenoiseEnabled)
+                        if settings.neuralAI.nafnetDenoiseEnabled {
+                            VStack(alignment: .leading, spacing: 4) {
+                                HStack {
+                                    Text("Neural Denoise Strength")
+                                        .font(PixelTheme.labelFont(13.5, weight: .medium))
+                                    Spacer()
+                                    Text("\(Int(round(settings.neuralAI.nafnetDenoiseStrength * 100)))%")
+                                        .font(PixelTheme.monoTelemetryFont(12))
+                                        .foregroundColor(PixelTheme.accentPrimary)
+                                }
+                                Slider(
+                                    value: Binding(
+                                        get: { Double(settings.neuralAI.nafnetDenoiseStrength) },
+                                        set: { settings.neuralAI.nafnetDenoiseStrength = Float($0) }
+                                    ),
+                                    in: 0.15...1.0
+                                )
+                                .tint(PixelTheme.accentPrimary)
+                            }
+                        }
+
+                        Toggle("NAFNet-GoPro Face Unblur (1:1 ANE)", isOn: $settings.neuralAI.nafnetFaceUnblurEnabled)
+                        Toggle("NAFNet Full-Frame Motion Deblur", isOn: $settings.neuralAI.nafnetFullDeblurEnabled)
+
+                        if settings.neuralAI.nafnetFaceUnblurEnabled || settings.neuralAI.nafnetFullDeblurEnabled {
+                            VStack(alignment: .leading, spacing: 4) {
+                                HStack {
+                                    Text("Neural Deblur Strength")
+                                        .font(PixelTheme.labelFont(13.5, weight: .medium))
+                                    Spacer()
+                                    Text("\(Int(round(settings.neuralAI.nafnetDeblurStrength * 100)))%")
+                                        .font(PixelTheme.monoTelemetryFont(12))
+                                        .foregroundColor(PixelTheme.pixelGold)
+                                }
+                                Slider(
+                                    value: Binding(
+                                        get: { Double(settings.neuralAI.nafnetDeblurStrength) },
+                                        set: { settings.neuralAI.nafnetDeblurStrength = Float($0) }
+                                    ),
+                                    in: 0.2...1.0
+                                )
+                                .tint(PixelTheme.pixelGold)
+                            }
+                        }
+
+                        Picker("ANE Restoration Quality", selection: $settings.neuralAI.qualityTier) {
+                            ForEach(NeuralQualityTier.allCases) { tier in
+                                Text(tier.rawValue).tag(tier)
+                            }
+                        }
+
                         Toggle("Portrait Light (Backlit Face Relight)", isOn: $settings.neuralAI.faceRelighting)
                         Toggle("Semantic Sky & Scene AI", isOn: $settings.neuralAI.skyAndSceneAI)
                         Toggle("Salient Subject Clarity Pop", isOn: $settings.neuralAI.subjectPop)
@@ -76,7 +128,7 @@ struct PixelSettingsView: View {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text("Active Neural Engine")
                                     .font(PixelTheme.labelFont(13.5, weight: .medium))
-                                Text(viewModel.customAIModelName ?? "Built-in PixelDetailNet + ANE Semantic")
+                                Text(viewModel.activeNeuralEngineDisplayName)
                                     .font(.caption)
                                     .foregroundColor(PixelTheme.pixelGold)
                             }
@@ -102,9 +154,9 @@ struct PixelSettingsView: View {
                         }
                     }
                 } header: {
-                    Text("PIXEL NEURAL AI (ON-DEVICE ANE)")
+                    Text("PIXEL NEURAL AI (NAFNET + APPLE ANE)")
                 } footer: {
-                    Text("Runs 100% on-device after HDR+ merge using Apple Neural Engine semantic segmentation (faces, sky, subject) + PixelDetailNet Zero-DCE++ CNN.")
+                    Text("Pairs pretrained Core ML NAFNet-SIDD (smartphone denoise) & NAFNet-GoPro (1:1 Face Unblur) with Apple Neural Engine semantic segmentation (Portrait Light, Sky, Subject) 100% on-device.")
                 }
 
                 // MARK: - Pixel Computational Engine ("Better than GCam")

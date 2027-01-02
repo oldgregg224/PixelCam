@@ -36,6 +36,33 @@ jobs:
           echo "Selected Simulator UDID: $SIM_ID"
           echo "sim_id=$SIM_ID" >> "$GITHUB_OUTPUT"
 
+      - name: Cache compiled Core ML NAFNet models
+        id: cache-models
+        uses: actions/cache@v4
+        with:
+          path: compiled_models
+          key: nafnet-coreml-v1-${{ hashFiles('scripts/build_coreml_models.py') }}
+
+      - name: Download & Convert Pretrained NAFNet-SIDD + NAFNet-GoPro to Core ML (iOS 17 ANE)
+        if: steps.cache-models.outputs.cache-hit != 'true'
+        run: |
+          set -o pipefail
+          python3 -m venv .venv_ml
+          source .venv_ml/bin/activate
+          pip install --upgrade pip
+          pip install --no-cache-dir "torch>=2.2,<2.7" "coremltools>=8.0" "numpy<2.0" pillow 2>&1 | tee pip.log || {
+            tail -n 30 pip.log | while IFS= read -r line; do echo "::error::$line"; done
+            exit 1
+          }
+          if ! python3 scripts/build_coreml_models.py --cache-dir .model_cache --output-dir build_models --tile-size 256 --models denoise deblur 2>&1 | tee convert.log; then
+            tail -n 40 convert.log | while IFS= read -r line; do echo "::error::$line"; done
+            exit 1
+          fi
+          mkdir -p compiled_models
+          xcrun coremlcompiler compile build_models/PixelNAFNetDenoise.mlpackage compiled_models/
+          xcrun coremlcompiler compile build_models/PixelNAFNetDeblur.mlpackage compiled_models/
+          du -sh compiled_models/*.mlmodelc
+
       - name: Run PixelCam Unit Tests (iOS Simulator)
         run: |
           set -o pipefail
@@ -68,10 +95,13 @@ jobs:
             exit 1
           fi
 
-      - name: Package Unsigned PixelCam.ipa (AltStore / SideStore / Sideloadly)
+      - name: Bundle Compiled NAFNet Core ML Models & Package Unsigned PixelCam.ipa
         run: |
           mkdir -p Payload
           cp -r build/Build/Products/Release-iphoneos/PixelCam.app Payload/
+          cp -r compiled_models/PixelNAFNetDenoise.mlmodelc Payload/PixelCam.app/
+          cp -r compiled_models/PixelNAFNetDeblur.mlmodelc Payload/PixelCam.app/
+          ls -lh Payload/PixelCam.app/*.mlmodelc
           zip -r PixelCam-unsigned.ipa Payload
           ls -lh PixelCam-unsigned.ipa
 

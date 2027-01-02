@@ -10,6 +10,7 @@
 		DEB5F2AEDE8CCCE70D20A3CC /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = F67AE8B0163F6FD59806CDBE /* Assets.xcassets */; };
 		1828F2DBBBEB6995DC0E15D5 /* PixelCamApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2FAEA66F863EF39917453EAA /* PixelCamApp.swift */; };
 		3EEC25DB711F379A6921BED3 /* PixelDesignSystem.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9B015A77C42145EAD57068AE /* PixelDesignSystem.swift */; };
+		F45A657AC704F57A68D54284 /* CoreMLNAFNetEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = 231A5F423C613DE87A5DB9BC /* CoreMLNAFNetEngine.swift */; };
 		C58541D4422287DC62FE3730 /* HDRPlusPipeline.swift in Sources */ = {isa = PBXBuildFile; fileRef = DBBC7DF791AEC47EEAFEBD56 /* HDRPlusPipeline.swift */; };
 		3169CABAB9A5C790C1184957 /* MetalContext.swift in Sources */ = {isa = PBXBuildFile; fileRef = 00E2DFE568E4EBC8F334147A /* MetalContext.swift */; };
 		79234EA507E3D1C7EE401886 /* ModeEngines.swift in Sources */ = {isa = PBXBuildFile; fileRef = 716558F013E7D69580952D84 /* ModeEngines.swift */; };
@@ -51,6 +52,7 @@
 		FA2D7042C5A304918D77E7DA /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = PixelCam/Info.plist; sourceTree = "<group>"; };
 		2FAEA66F863EF39917453EAA /* PixelCamApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "PixelCamApp.swift"; path = "PixelCam/App/PixelCamApp.swift"; sourceTree = "<group>"; };
 		9B015A77C42145EAD57068AE /* PixelDesignSystem.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "PixelDesignSystem.swift"; path = "PixelCam/App/PixelDesignSystem.swift"; sourceTree = "<group>"; };
+		231A5F423C613DE87A5DB9BC /* CoreMLNAFNetEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "CoreMLNAFNetEngine.swift"; path = "PixelCam/Engine/CoreMLNAFNetEngine.swift"; sourceTree = "<group>"; };
 		DBBC7DF791AEC47EEAFEBD56 /* HDRPlusPipeline.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "HDRPlusPipeline.swift"; path = "PixelCam/Engine/HDRPlusPipeline.swift"; sourceTree = "<group>"; };
 		00E2DFE568E4EBC8F334147A /* MetalContext.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "MetalContext.swift"; path = "PixelCam/Engine/MetalContext.swift"; sourceTree = "<group>"; };
 		716558F013E7D69580952D84 /* ModeEngines.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "ModeEngines.swift"; path = "PixelCam/Engine/ModeEngines.swift"; sourceTree = "<group>"; };
@@ -122,6 +124,7 @@
 				FA2D7042C5A304918D77E7DA,
 				2FAEA66F863EF39917453EAA,
 				9B015A77C42145EAD57068AE,
+				231A5F423C613DE87A5DB9BC,
 				DBBC7DF791AEC47EEAFEBD56,
 				00E2DFE568E4EBC8F334147A,
 				716558F013E7D69580952D84,
@@ -250,6 +253,7 @@
 			files = (
 				1828F2DBBBEB6995DC0E15D5 /* PixelCamApp.swift in Sources */,
 				3EEC25DB711F379A6921BED3 /* PixelDesignSystem.swift in Sources */,
+				F45A657AC704F57A68D54284 /* CoreMLNAFNetEngine.swift in Sources */,
 				C58541D4422287DC62FE3730 /* HDRPlusPipeline.swift in Sources */,
 				3169CABAB9A5C790C1184957 /* MetalContext.swift in Sources */,
 				79234EA507E3D1C7EE401886 /* ModeEngines.swift in Sources */,

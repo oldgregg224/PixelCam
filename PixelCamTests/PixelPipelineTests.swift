@@ -114,13 +114,15 @@ final class PixelPipelineTests: XCTestCase {
 
         let report = NeuralEnhanceReport(
             wasApplied: true,
-            engineName: "PixelDetailNet + ANE",
+            engineName: "NAFNet-SIDD + NAFNet-GoPro (ANE Ready)",
             detectedScenes: ["Sky", "Nature"],
             faceCount: 1,
             subjectSegmented: true,
-            inferenceTimeMs: 132,
+            nafnetDenoised: true,
+            faceUnblurCount: 1,
+            inferenceTimeMs: 420,
             strengthApplied: 0.85
         )
-        XCTAssertEqual(report.badgeSummary, "Face Light • Subject • Sky")
+        XCTAssertEqual(report.badgeSummary, "Face Unblur • NAFNet • Subject")
     }
 }

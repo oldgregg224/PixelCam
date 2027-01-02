@@ -28,19 +28,33 @@ import simd
 
 public struct NeuralEnhancementConfig: Codable, Equatable, Sendable {
     public var enabled: Bool = true
-    public var strength: Float = 0.72              // Master AI blend (0.0 ... 1.0)
-    public var neuralDetailBoost: Float = 0.65     // PixelDetailNet residual clarity
+    public var strength: Float = 0.78              // Master AI blend (0.0 ... 1.0)
+    public var neuralDetailBoost: Float = 0.58     // PixelDetailNet residual clarity
     public var faceRelighting: Bool = true         // Pixel Portrait Light on backlit faces
     public var skyAndSceneAI: Bool = true          // ANE semantic sky pop & scene-aware grading
     public var subjectPop: Bool = true             // ANE foreground subject clarity separation
 
+    // Real Pretrained Core ML NAFNet Models on Apple Neural Engine
+    public var nafnetDenoiseEnabled: Bool = true   // NAFNet-SIDD-width32 (39.97 dB smartphone denoiser)
+    public var nafnetDenoiseStrength: Float = 0.75
+    public var nafnetFaceUnblurEnabled: Bool = true // NAFNet-GoPro-width32 (1:1 native ANE face unblur)
+    public var nafnetFullDeblurEnabled: Bool = false // Optional full-frame motion deblur
+    public var nafnetDeblurStrength: Float = 0.70
+    public var qualityTier: NeuralQualityTier = .balanced
+
     public init(
         enabled: Bool = true,
-        strength: Float = 0.72,
-        neuralDetailBoost: Float = 0.65,
+        strength: Float = 0.78,
+        neuralDetailBoost: Float = 0.58,
         faceRelighting: Bool = true,
         skyAndSceneAI: Bool = true,
-        subjectPop: Bool = true
+        subjectPop: Bool = true,
+        nafnetDenoiseEnabled: Bool = true,
+        nafnetDenoiseStrength: Float = 0.75,
+        nafnetFaceUnblurEnabled: Bool = true,
+        nafnetFullDeblurEnabled: Bool = false,
+        nafnetDeblurStrength: Float = 0.70,
+        qualityTier: NeuralQualityTier = .balanced
     ) {
         self.enabled = enabled
         self.strength = strength
@@ -48,6 +62,12 @@ public struct NeuralEnhancementConfig: Codable, Equatable, Sendable {
         self.faceRelighting = faceRelighting
         self.skyAndSceneAI = skyAndSceneAI
         self.subjectPop = subjectPop
+        self.nafnetDenoiseEnabled = nafnetDenoiseEnabled
+        self.nafnetDenoiseStrength = nafnetDenoiseStrength
+        self.nafnetFaceUnblurEnabled = nafnetFaceUnblurEnabled
+        self.nafnetFullDeblurEnabled = nafnetFullDeblurEnabled
+        self.nafnetDeblurStrength = nafnetDeblurStrength
+        self.qualityTier = qualityTier
     }
 }
 
@@ -57,6 +77,8 @@ public struct NeuralEnhanceReport: Codable, Equatable, Sendable {
     public let detectedScenes: [String]
     public let faceCount: Int
     public let subjectSegmented: Bool
+    public let nafnetDenoised: Bool
+    public let faceUnblurCount: Int
     public let inferenceTimeMs: Int
     public let strengthApplied: Float
 
@@ -66,6 +88,8 @@ public struct NeuralEnhanceReport: Codable, Equatable, Sendable {
         detectedScenes: [],
         faceCount: 0,
         subjectSegmented: false,
+        nafnetDenoised: false,
+        faceUnblurCount: 0,
         inferenceTimeMs: 0,
         strengthApplied: 0
     )
@@ -73,9 +97,14 @@ public struct NeuralEnhanceReport: Codable, Equatable, Sendable {
     public var badgeSummary: String {
         guard wasApplied else { return "AI Off" }
         var tags: [String] = []
-        if faceCount > 0 { tags.append(faceCount == 1 ? "Face Light" : "\(faceCount) Faces") }
-        if subjectSegmented { tags.append("Subject") }
-        if let firstScene = detectedScenes.first { tags.append(firstScene) }
+        if faceUnblurCount > 0 {
+            tags.append("Face Unblur")
+        } else if faceCount > 0 {
+            tags.append(faceCount == 1 ? "Face Light" : "\(faceCount) Faces")
+        }
+        if nafnetDenoised { tags.append("NAFNet") }
+        if subjectSegmented && tags.count < 3 { tags.append("Subject") }
+        if let firstScene = detectedScenes.first, tags.count < 3 { tags.append(firstScene) }
         return tags.isEmpty ? "Pixel AI" : tags.prefix(3).joined(separator: " • ")
     }
 }
@@ -91,6 +120,7 @@ public struct NeuralEnhanceResult {
 public final class PixelNeuralEnhancer: @unchecked Sendable {
     private let context: MetalContext
     private let detailNet: PixelDetailNetRunner
+    private let nafnetEngine: CoreMLNAFNetEngine
     private var customCoreMLModel: MLModel?
     private var customModelDisplayName: String?
     private let lock = NSLock()
@@ -98,9 +128,9 @@ public final class PixelNeuralEnhancer: @unchecked Sendable {
     public init(context: MetalContext) {
         self.context = context
         self.detailNet = PixelDetailNetRunner(device: context.device, commandQueue: context.commandQueue)
+        self.nafnetEngine = CoreMLNAFNetEngine(ciContext: context.ciContext)
     }
 
-    /// Compiles and loads an optional user-provided Core ML (.mlpackage / .mlmodel) onto the Neural Engine.
     public func loadCustomCoreMLModel(from url: URL) throws -> String {
         let compiledURL: URL
         if url.pathExtension.lowercased() == "mlmodelc" {
@@ -109,7 +139,7 @@ public final class PixelNeuralEnhancer: @unchecked Sendable {
             compiledURL = try MLModel.compileModel(at: url)
         }
         let cfg = MLModelConfiguration()
-        cfg.computeUnits = .all // Apple Neural Engine + GPU
+        cfg.computeUnits = .all
         let model = try MLModel(contentsOf: compiledURL, configuration: cfg)
         let name = url.deletingPathExtension().lastPathComponent
         lock.lock()
@@ -128,17 +158,21 @@ public final class PixelNeuralEnhancer: @unchecked Sendable {
 
     public var activeEngineDisplayName: String {
         lock.lock()
-        let name = customModelDisplayName ?? "PixelDetailNet + ANE Semantic"
+        let custom = customModelDisplayName
         lock.unlock()
-        return name
+        return custom ?? nafnetEngine.statusDescription
     }
 
-    /// Executes the full on-device AI enhancement pipeline right after HDR+ tone mapping.
+    /// Executes the full on-device AI enhancement pipeline right after HDR+ tone mapping:
+    ///   1. Apple ANE Vision Semantic Analysis (Scene, Faces + backlight deficit, Subject mask)
+    ///   2. Pretrained Core ML NAFNet-SIDD Denoise + 1:1 Native NAFNet-GoPro Face/Motion Deblur on ANE
+    ///   3. MPSGraph PixelDetailNet Zero-DCE++ + Full-Res Metal Semantic Fusion
     public func enhance(
         baseSDRTexture: MTLTexture,
         baseSDRImage: CGImage,
         config: NeuralEnhancementConfig,
-        useDisplayP3: Bool
+        useDisplayP3: Bool,
+        iso: Float = 100
     ) throws -> NeuralEnhanceResult {
         guard config.enabled && config.strength > 0.01 else {
             return NeuralEnhanceResult(
@@ -153,19 +187,36 @@ public final class PixelNeuralEnhancer: @unchecked Sendable {
         // 1. Run Apple Neural Engine Vision requests (Scene + Faces + Salient Subject Mask)
         let semantics = analyzeSemanticsOnANE(cgImage: baseSDRImage, config: config)
 
-        // 2. Run Tiny On-Device Neural Network (MPSGraph PixelDetailNet: Zero-DCE++ + Detail Residual CNN)
+        // 2. Run Real Pretrained Core ML NAFNet Restoration on ANE (Denoise + 1:1 Native Face Unblur!)
+        let nafnetOutcome = nafnetEngine.restore(
+            image: baseSDRImage,
+            iso: iso,
+            faceBoxesTopLeft: semantics.faceBoxes,
+            config: config
+        )
+        let restoredImage = nafnetOutcome.image
+        let nafnetReport = nafnetOutcome.report
+        let workingBaseTex: MTLTexture
+        if (nafnetReport.denoisedApplied || nafnetReport.faceUnblurCount > 0 || nafnetReport.fullFrameDeblurApplied),
+           let uploaded = uploadCGImageToTexture(restoredImage, useDisplayP3: useDisplayP3) {
+            workingBaseTex = uploaded
+        } else {
+            workingBaseTex = baseSDRTexture
+        }
+
+        // 3. Run MPSGraph PixelDetailNet (Zero-DCE++ Illumination + Detail Residual Guide)
         let guideTex = detailNet.predictGuideTexture(
-            from: baseSDRImage,
+            from: restoredImage,
             isNightScene: semantics.isNightScene
         ) ?? makeNeutralGuideTexture()
 
         let subjectTex = semantics.subjectMaskTexture ?? makeZeroMaskTexture()
 
-        // 3. Full-resolution GPU Semantic Fusion
+        // 4. Full-resolution GPU Semantic Fusion (Portrait Light, Sky Pop, Subject Pop, Zero-DCE++)
         let fusePSO = try context.computePipeline(named: "pixel_neural_semantic_enhance")
         guard let outTex = context.makeTexture(
-            width: baseSDRTexture.width,
-            height: baseSDRTexture.height,
+            width: workingBaseTex.width,
+            height: workingBaseTex.height,
             pixelFormat: .rgba8Unorm
         ),
               let cmd = context.commandQueue.makeCommandBuffer(),
@@ -189,7 +240,7 @@ public final class PixelNeuralEnhancer: @unchecked Sendable {
             faceLightBoost: semantics.faceLightDeficits
         )
 
-        enc.setTexture(baseSDRTexture, index: 0)
+        enc.setTexture(workingBaseTex, index: 0)
         enc.setTexture(guideTex, index: 1)
         enc.setTexture(subjectTex, index: 2)
         enc.setTexture(outTex, index: 3)
@@ -203,7 +254,7 @@ public final class PixelNeuralEnhancer: @unchecked Sendable {
             throw PixelPipelineError.commandEncodingFailed
         }
 
-        // Optional: If user imported a custom Core ML image-to-image model, blend it cleanly
+        // Optional: If user imported a custom Core ML image-to-image model, apply it cleanly
         lock.lock()
         let customModel = customCoreMLModel
         let modelName = customModelDisplayName
@@ -215,10 +266,12 @@ public final class PixelNeuralEnhancer: @unchecked Sendable {
         let elapsedMs = max(Int(Date().timeIntervalSince(start) * 1000), 1)
         let report = NeuralEnhanceReport(
             wasApplied: true,
-            engineName: modelName ?? "PixelDetailNet + ANE",
+            engineName: modelName ?? activeEngineDisplayName,
             detectedScenes: semantics.sceneTags,
             faceCount: semantics.faceBoxes.count,
             subjectSegmented: semantics.hasSubject,
+            nafnetDenoised: nafnetReport.denoisedApplied,
+            faceUnblurCount: nafnetReport.faceUnblurCount,
             inferenceTimeMs: elapsedMs,
             strengthApplied: config.strength
         )
@@ -228,6 +281,25 @@ public final class PixelNeuralEnhancer: @unchecked Sendable {
             enhancedCGImage: finalCG,
             report: report
         )
+    }
+
+    private func uploadCGImageToTexture(_ image: CGImage, useDisplayP3: Bool) -> MTLTexture? {
+        let w = image.width
+        let h = image.height
+        let csName = useDisplayP3 ? CGColorSpace.displayP3 : CGColorSpace.sRGB
+        let cs = CGColorSpace(name: csName) ?? CGColorSpaceCreateDeviceRGB()
+        guard let dst = context.makeTexture(width: w, height: h, pixelFormat: .rgba8Unorm),
+              let cmd = context.commandQueue.makeCommandBuffer() else {
+            return nil
+        }
+        // Flip CIImage Y to match Metal top-left origin
+        let ci = CIImage(cgImage: image).transformed(
+            by: CGAffineTransform(scaleX: 1, y: -1).translatedBy(x: 0, y: -CGFloat(h))
+        )
+        context.ciContext.render(ci, to: dst, commandBuffer: cmd, bounds: CGRect(x: 0, y: 0, width: w, height: h), colorSpace: cs)
+        cmd.commit()
+        cmd.waitUntilCompleted()
+        return dst
     }
 
     // MARK: - Stage A: Apple Neural Engine Semantic Analysis (Vision)

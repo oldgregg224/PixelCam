@@ -11,3 +11,12 @@ xcuserdata/
 *.hmap
 *.xccheckout
 .swiftpm/
+
+# Core ML model conversion caches
+.venv_ml/
+.model_cache/
+build_models/
+compiled_models/
+*.pth
+*.mlpackage
+*.mlmodelc
