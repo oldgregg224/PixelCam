@@ -254,11 +254,15 @@ def convert_single_model(key: str, cache_dir: Path, output_dir: Path, tile_size:
     with torch.no_grad():
         ref_out = wrapper(example_input).numpy()
         assert np.isfinite(ref_out).all(), f"PyTorch reference output for {key} contains non-finite values"
-        traced = torch.jit.trace(wrapper, example_input)
+        try:
+            source_model = torch.jit.trace(wrapper, example_input)
+        except Exception as trace_err:
+            print(f"torch.jit.trace unavailable ({trace_err}); falling back to torch.export.export...")
+            source_model = torch.export.export(wrapper, (example_input,))
 
     print(f"Converting {spec['bundle_name']} ({tile_size}x{tile_size}) to Core ML MLProgram (iOS 17 FP16)...")
     mlmodel = ct.convert(
-        traced,
+        source_model,
         convert_to="mlprogram",
         minimum_deployment_target=ct.target.iOS17,
         compute_precision=ct.precision.FLOAT16,
