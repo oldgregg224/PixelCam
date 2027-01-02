@@ -713,7 +713,7 @@ private final class RawBurstCaptureDelegate: NSObject, AVCapturePhotoCaptureDele
         }
         guard photo.isRawPhoto, let rawPB = photo.pixelBuffer else { return }
 
-        let dngData = collected.isEmpty ? photo.fileDataRepresentation() : nil
+        let dngData = photo.fileDataRepresentation()
         let meta = Self.extractCalibrationMetadata(
             photo: photo,
             dngData: dngData,

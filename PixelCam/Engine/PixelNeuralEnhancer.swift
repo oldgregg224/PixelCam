@@ -759,20 +759,19 @@ private final class PixelDetailNetRunner: @unchecked Sendable {
         func set(_ ic: Int, _ oc: Int, _ val: Float) {
             w[ic * 4 + oc] = val
         }
-        let detailGain: Float = isNightScene ? 0.34 : 0.46
+        let detailGain: Float = isNightScene ? 0.36 : 0.58
         for c in 0..<3 {
             set(c,     c,  detailGain)
             set(c + 3, c, -detailGain)
         }
-        // Zero-DCE++ curve alpha (channel 3):
-        // Gently lifts underexposed shadows (ch 9), rolls back bright highlights (ch 10) for Pixel dynamic range!
-        set(9,  3, isNightScene ? 0.58 : 0.44)
-        set(10, 3, -0.52)
-        set(11, 3,  0.14)
+        // Subtle glare-free Zero-DCE++ dynamic range curve: keep blacks rich & dark, boost midtone pop cleanly
+        set(9,  3, isNightScene ? 0.28 : 0.14)
+        set(10, 3, -0.22)
+        set(11, 3,  0.18)
         return w
     }
 
     private static func buildLayer3Bias(isNightScene: Bool) -> [Float] {
-        return [0.0, 0.0, 0.0, isNightScene ? 0.06 : 0.02]
+        return [0.0, 0.0, 0.0, isNightScene ? 0.02 : -0.01]
     }
 }

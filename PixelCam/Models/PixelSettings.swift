@@ -68,45 +68,45 @@ public enum PixelLookProfile: String, CaseIterable, Codable, Identifiable, Senda
         switch self {
         case .pixel9Modern:
             return LibPatcherConfig(
-                frameCount: 10,
-                highlightProtectEV: -0.75,
-                localToneStrength: 0.78,
-                shadowLiftGain: 3.8,
-                blackPoint: 0.018,
-                sCurveStrength: 0.52,
-                microContrast: 0.28,
-                lumaDenoise: 0.24,
-                chromaDenoise: 0.85,
-                sharpenAmount: 0.42,
-                sharpenThreshold: 0.012,
-                wbCoolBias: 0.08,
-                saturation: 1.05,
-                vibrance: 0.14,
+                frameCount: 6,
+                highlightProtectEV: -0.65,
+                localToneStrength: 0.62,
+                shadowLiftGain: 2.5,
+                blackPoint: 0.024,
+                sCurveStrength: 0.62,
+                microContrast: 0.38,
+                lumaDenoise: 0.08,
+                chromaDenoise: 0.65,
+                sharpenAmount: 0.64,
+                sharpenThreshold: 0.008,
+                wbCoolBias: 0.07,
+                saturation: 1.06,
+                vibrance: 0.16,
                 realToneStrength: 0.92,
-                grainAmount: 0.004,
-                superResSharpness: 1.15,
-                ultraHDRHeadroom: 2.5
+                grainAmount: 0.003,
+                superResSharpness: 1.20,
+                ultraHDRHeadroom: 2.6
             )
         case .pixel4Classic:
             return LibPatcherConfig(
-                frameCount: 12,
-                highlightProtectEV: -1.0,
-                localToneStrength: 0.88,
-                shadowLiftGain: 3.1,
-                blackPoint: 0.032,
-                sCurveStrength: 0.72,
-                microContrast: 0.42,
-                lumaDenoise: 0.18,
-                chromaDenoise: 0.82,
-                sharpenAmount: 0.52,
-                sharpenThreshold: 0.010,
-                wbCoolBias: 0.13,
+                frameCount: 8,
+                highlightProtectEV: -0.85,
+                localToneStrength: 0.72,
+                shadowLiftGain: 2.2,
+                blackPoint: 0.036,
+                sCurveStrength: 0.76,
+                microContrast: 0.48,
+                lumaDenoise: 0.06,
+                chromaDenoise: 0.62,
+                sharpenAmount: 0.74,
+                sharpenThreshold: 0.007,
+                wbCoolBias: 0.11,
                 saturation: 1.08,
                 vibrance: 0.18,
-                realToneStrength: 0.75,
-                grainAmount: 0.008,
-                superResSharpness: 1.25,
-                ultraHDRHeadroom: 2.2
+                realToneStrength: 0.80,
+                grainAmount: 0.005,
+                superResSharpness: 1.30,
+                ultraHDRHeadroom: 2.3
             )
         case .pixel2Vintage:
             return LibPatcherConfig(
@@ -236,7 +236,7 @@ public struct PixelCamExportConfig: Codable, Equatable, Sendable {
 
 @MainActor
 public final class PixelSettingsStore: ObservableObject {
-    private static let storageKey = "com.pixelcam.settings.v1"
+    private static let storageKey = "com.pixelcam.settings.v2"
 
     // Quick Settings (General)
     @Published public var autoNightSight: AutoNightSightOption = .auto { didSet { persist() } }

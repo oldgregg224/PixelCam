@@ -119,11 +119,10 @@ public final class CoreMLNAFNetEngine: @unchecked Sendable {
         var fullFrameDeblurApplied = false
 
         // 1. Pretrained Smartphone Neural Denoising (NAFNet-SIDD-width32 on ANE)
-        if config.nafnetDenoiseEnabled, let dModel {
-            // ISO-adaptive blend weight: gentle at ISO 50 (preserves natural micro-grain),
-            // strong at ISO 400+ / Night Sight (wipes out blotchy low-light noise!)
-            let isoFactor = min(max((iso - 80.0) / 600.0, 0.28), 1.0)
-            let blendWeight = min(max(config.nafnetDenoiseStrength * isoFactor * config.strength, 0.15), 0.95)
+        //    Skip at low daylight ISO (< 180) where HDR+ multi-frame merge already delivers razor-sharp clean pixels!
+        if config.nafnetDenoiseEnabled, let dModel, iso >= 180.0 {
+            let isoFactor = min(max((iso - 160.0) / 800.0, 0.18), 0.85)
+            let blendWeight = min(max(config.nafnetDenoiseStrength * isoFactor * config.strength, 0.12), 0.78)
             if let denoised = runTiledFullFrame(
                 model: dModel,
                 on: working,
@@ -136,9 +135,10 @@ public final class CoreMLNAFNetEngine: @unchecked Sendable {
         }
 
         // 2. Pretrained Face Unblur at 1:1 Native Resolution (NAFNet-GoPro-width32 on ANE!)
-        //    Works hand-in-hand with Apple's ANE VNDetectFaceRectanglesRequest — identical strategy to Pixel Face Unblur!
+        //    Blur-gated: measures actual optical sharpness of each face crop first so already-sharp faces
+        //    NEVER get stippled or over-processed — only motion-blurred faces get NAFNet-GoPro deblurring!
         if config.nafnetFaceUnblurEnabled, let bModel, !faceBoxesTopLeft.isEmpty {
-            let unblurStrength = min(max(config.nafnetDeblurStrength * config.strength, 0.25), 0.95)
+            let unblurStrength = min(max(config.nafnetDeblurStrength * config.strength, 0.20), 0.80)
             if let (unblurred, count) = applyNativeFaceUnblur(
                 model: bModel,
                 on: working,
@@ -152,7 +152,7 @@ public final class CoreMLNAFNetEngine: @unchecked Sendable {
 
         // 3. Optional Full-Frame Motion Deblur (NAFNet-GoPro-width32 on ANE)
         if config.nafnetFullDeblurEnabled, let bModel {
-            let deblurWeight = min(max(config.nafnetDeblurStrength * config.strength * 0.85, 0.20), 0.90)
+            let deblurWeight = min(max(config.nafnetDeblurStrength * config.strength * 0.75, 0.18), 0.82)
             if let deblurred = runTiledFullFrame(
                 model: bModel,
                 on: working,
@@ -210,7 +210,34 @@ public final class CoreMLNAFNetEngine: @unchecked Sendable {
         return nil
     }
 
-    // MARK: - Native 1:1 Face Unblur (Hand-in-Hand with Apple ANE Face Detection)
+    // MARK: - Native 1:1 Blur-Gated Face Unblur (Hand-in-Hand with Apple ANE Face Detection)
+
+    private func estimatePatchSharpness(rgba: [UInt8], width: Int, height: Int) -> Float {
+        guard width > 16, height > 16 else { return 100.0 }
+        var lapSum: Float = 0
+        var count = 0
+        let step = 2
+        var y = 4
+        while y < height - 4 {
+            var x = 4
+            while x < width - 4 {
+                let cIdx = (y * width + x) * 4
+                let lC = 0.299 * Float(rgba[cIdx]) + 0.587 * Float(rgba[cIdx + 1]) + 0.114 * Float(rgba[cIdx + 2])
+                let lL = 0.299 * Float(rgba[cIdx - 4]) + 0.587 * Float(rgba[cIdx - 3]) + 0.114 * Float(rgba[cIdx - 2])
+                let lR = 0.299 * Float(rgba[cIdx + 4]) + 0.587 * Float(rgba[cIdx + 5]) + 0.114 * Float(rgba[cIdx + 6])
+                let uIdx = ((y - 1) * width + x) * 4
+                let dIdx = ((y + 1) * width + x) * 4
+                let lU = 0.299 * Float(rgba[uIdx]) + 0.587 * Float(rgba[uIdx + 1]) + 0.114 * Float(rgba[uIdx + 2])
+                let lD = 0.299 * Float(rgba[dIdx]) + 0.587 * Float(rgba[dIdx + 1]) + 0.114 * Float(rgba[dIdx + 2])
+                let lap = abs(4.0 * lC - (lL + lR + lU + lD))
+                lapSum += lap
+                count += 1
+                x += step
+            }
+            y += step
+        }
+        return count > 0 ? (lapSum / Float(count)) : 100.0
+    }
 
     private func applyNativeFaceUnblur(
         model: MLModel,
@@ -222,12 +249,10 @@ public final class CoreMLNAFNetEngine: @unchecked Sendable {
         let imgH = image.height
         guard imgW >= 256, imgH >= 256 else { return nil }
 
-        // Render base image into mutable RGBA8 canvas so we can feather unblurred face patches cleanly
         guard var baseRGBA = extractRGBA8(from: image, width: imgW, height: imgH) else { return nil }
         var unblurredCount = 0
 
         for box in faceBoxesTopLeft.prefix(4) {
-            // Expand ANE face ellipse to cover full head, eyes, and hair cleanly
             let cx = CGFloat(box.x) * CGFloat(imgW)
             let cy = CGFloat(box.y) * CGFloat(imgH)
             let halfW = max(CGFloat(box.z) * CGFloat(imgW) * 1.35, CGFloat(tileSize) * 0.5)
@@ -237,7 +262,6 @@ public final class CoreMLNAFNetEngine: @unchecked Sendable {
             let rawY = max(Int(floor(cy - halfH)), 0)
             let rawW = min(Int(ceil(halfW * 2.0)), imgW - rawX)
             let rawH = min(Int(ceil(halfH * 2.0)), imgH - rawY)
-            // Keep patch at least tileSize x tileSize (bounded to 512px max per face for instant ANE speed)
             let cropW = min(max(rawW, min(tileSize, imgW)), min(512, imgW))
             let cropH = min(max(rawH, min(tileSize, imgH)), min(512, imgH))
             let cropX = min(max(Int(round(cx)) - cropW / 2, 0), max(imgW - cropW, 0))
@@ -245,12 +269,22 @@ public final class CoreMLNAFNetEngine: @unchecked Sendable {
 
             let cropRect = CGRect(x: cropX, y: cropY, width: cropW, height: cropH)
             guard let faceCrop = image.cropping(to: cropRect),
-                  let restoredCrop = runTiledExact(model: model, on: faceCrop),
+                  let cropRGBA = extractRGBA8(from: faceCrop, width: cropW, height: cropH) else {
+                continue
+            }
+
+            // Blur gate: only deblur genuinely motion-blurred faces (sharpness < 14.0).
+            // Already-sharp faces stay 100% untouched -> ZERO cheek stippling or texture artifacts!
+            let sharpness = estimatePatchSharpness(rgba: cropRGBA, width: cropW, height: cropH)
+            guard sharpness < 14.0 else { continue }
+            let blurSeverity = min(max((14.0 - sharpness) / 10.0, 0.25), 1.0)
+            let adaptiveStrength = strength * blurSeverity
+
+            guard let restoredCrop = runTiledExact(model: model, on: faceCrop),
                   let restoredRGBA = extractRGBA8(from: restoredCrop, width: cropW, height: cropH) else {
                 continue
             }
 
-            // Feather restored face patch back into full-res RGBA canvas using smooth elliptical window
             let invHalfW = 2.0 / max(Float(cropW), 1.0)
             let invHalfH = 2.0 / max(Float(cropH), 1.0)
 
@@ -261,9 +295,8 @@ public final class CoreMLNAFNetEngine: @unchecked Sendable {
                     let nx = (Float(px) + 0.5) * invHalfW - 1.0
                     let r = sqrt(nx * nx + ny * ny)
                     if r >= 1.0 { continue }
-                    // Smooth elliptical feather: 1.0 inside core face, fading cleanly to 0 at crop boundary
                     let feather = r <= 0.55 ? 1.0 : Float(0.5 * (1.0 + cos(Double((r - 0.55) / 0.45) * .pi)))
-                    let alpha = feather * strength
+                    let alpha = feather * adaptiveStrength
 
                     let srcIdx = (py * cropW + px) * 4
                     let dstIdx = (dstY * imgW + (cropX + px)) * 4

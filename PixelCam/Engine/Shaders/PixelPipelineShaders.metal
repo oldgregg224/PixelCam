@@ -231,6 +231,114 @@ kernel void bayer_linearize_to_planes(
     halfLumaOut.write(float4(luma, 0.0f, 0.0f, 1.0f), gid);
 }
 
+// MARK: - Stage 1b: Linear Calibrated RGB -> Half-Res Exposure-Normalized Luma & Robust RGB Temporal Merge
+
+kernel void rgb_to_half_luma(
+    texture2d<float, access::read>  rgbIn       [[texture(0)]],
+    texture2d<float, access::write> halfLumaOut [[texture(1)]],
+    constant float&                 exposureGain[[buffer(0)]],
+    uint2 gid [[thread_position_in_grid]])
+{
+    uint2 base = gid * 2u;
+    uint w = rgbIn.get_width();
+    uint h = rgbIn.get_height();
+    if (gid.x >= halfLumaOut.get_width() || gid.y >= halfLumaOut.get_height()) return;
+
+    float sum = 0.0f;
+    for (uint dy = 0u; dy < 2u; ++dy) {
+        for (uint dx = 0u; dx < 2u; ++dx) {
+            uint2 p = uint2(min(base.x + dx, w - 1u), min(base.y + dy, h - 1u));
+            float3 c = max(rgbIn.read(p).rgb, float3(0.0f)) * exposureGain;
+            // Compress with sqrt (perceptual variance-stabilizing transform) for accurate L1 alignment across EV brackets
+            sum += sqrt(max(luminanceP3(c), 0.0f));
+        }
+    }
+    halfLumaOut.write(float4(sum * 0.25f, 0.0f, 0.0f, 1.0f), gid);
+}
+
+kernel void robust_temporal_merge_rgb(
+    texture2d<float, access::read>       refRGB     [[texture(0)]],
+    texture2d<float, access::read>       altRGB     [[texture(1)]],
+    texture2d<float, access::read>       flowGrid   [[texture(2)]],
+    texture2d<float, access::read_write> accumSum   [[texture(3)]],
+    texture2d<float, access::read_write> accumWeight[[texture(4)]],
+    constant TemporalMergeParams&        params     [[buffer(0)]],
+    uint2 gid [[thread_position_in_grid]])
+{
+    uint w = refRGB.get_width();
+    uint h = refRGB.get_height();
+    if (gid.x >= w || gid.y >= h) return;
+
+    // Smooth bilinear interpolation of tile motion field
+    float2 halfPos = float2(gid) * 0.5f;
+    float2 tileF = (halfPos / float(params.tileSize)) - 0.5f;
+    int2 t0 = clamp(int2(floor(tileF)), int2(0), int2(params.tileGridSize) - int2(1));
+    int2 t1 = clamp(t0 + int2(1), int2(0), int2(params.tileGridSize) - int2(1));
+    float2 frac = clamp(tileF - float2(t0), float2(0.0f), float2(1.0f));
+
+    float2 f00 = flowGrid.read(uint2(t0.x, t0.y)).xy;
+    float2 f10 = flowGrid.read(uint2(t1.x, t0.y)).xy;
+    float2 f01 = flowGrid.read(uint2(t0.x, t1.y)).xy;
+    float2 f11 = flowGrid.read(uint2(t1.x, t1.y)).xy;
+    float2 rawFlow = mix(mix(f00, f10, frac.x), mix(f01, f11, frac.x), frac.y) * 2.0f;
+
+    float2 altF = float2(gid) + rawFlow;
+    int2 a0 = int2(floor(altF));
+    int2 a1 = a0 + int2(1);
+    if (a0.x < 1 || a0.y < 1 || a1.x >= int(w) - 1 || a1.y >= int(h) - 1) {
+        return;
+    }
+
+    // Sub-pixel bilinear fetch of aligned alternate linear RGB frame
+    float2 af = altF - float2(a0);
+    float3 c00 = altRGB.read(uint2(a0.x, a0.y)).rgb;
+    float3 c10 = altRGB.read(uint2(a1.x, a0.y)).rgb;
+    float3 c01 = altRGB.read(uint2(a0.x, a1.y)).rgb;
+    float3 c11 = altRGB.read(uint2(a1.x, a1.y)).rgb;
+    float3 altVal = max(mix(mix(c00, c10, af.x), mix(c01, c11, af.x), af.y), float3(0.0f)) * params.frameGain;
+    float3 refVal = max(refRGB.read(gid).rgb, float3(0.0f));
+
+    // Strict 3x3 patch consistency check in linear RGB (eliminates motion blur & ghosting completely!)
+    float diffSum = 0.0f;
+    for (int oy = -1; oy <= 1; ++oy) {
+        for (int ox = -1; ox <= 1; ++ox) {
+            float3 rv = max(refRGB.read(uint2(int2(gid) + int2(ox, oy))).rgb, float3(0.0f));
+            float3 av = max(altRGB.read(uint2(a0 + int2(ox, oy))).rgb, float3(0.0f)) * params.frameGain;
+            float3 d = rv - av;
+            diffSum += dot(d, d);
+        }
+    }
+    float meanSqDiff = diffSum / 27.0f;
+    float refL = luminanceP3(refVal);
+    float expectedVar = max(params.noiseAlpha * refL + params.noiseBeta, 1e-6f);
+    float normDiff = meanSqDiff / (expectedVar * params.motionThreshold);
+
+    // Steep rejection curve: merges cleanly only when sub-pixel aligned; preserves sharp edges on moving subjects
+    float wMerge = 1.0f / (1.0f + normDiff * normDiff * normDiff);
+
+    // Highlight recovery from underexposed anchor frames
+    if (refL > 0.88f && params.frameGain > 1.08f && luminanceP3(altVal) < params.frameGain * 0.92f) {
+        wMerge = max(wMerge, params.highlightWeight);
+    }
+
+    float3 prevSum = accumSum.read(gid).rgb;
+    float  prevW   = accumWeight.read(gid).r;
+    accumSum.write(float4(prevSum + altVal * wMerge, 1.0f), gid);
+    accumWeight.write(float4(prevW + wMerge, 0.0f, 0.0f, 1.0f), gid);
+}
+
+kernel void normalize_merged_rgb(
+    texture2d<float, access::read>  accumSum    [[texture(0)]],
+    texture2d<float, access::read>  accumWeight [[texture(1)]],
+    texture2d<float, access::write> mergedOut   [[texture(2)]],
+    uint2 gid [[thread_position_in_grid]])
+{
+    if (gid.x >= mergedOut.get_width() || gid.y >= mergedOut.get_height()) return;
+    float3 s = accumSum.read(gid).rgb;
+    float  w = max(accumWeight.read(gid).r, 1e-5f);
+    mergedOut.write(float4(max(s / w, float3(0.0f)), 1.0f), gid);
+}
+
 // MARK: - Stage 2: 4-Level Gaussian Pyramid Downsample (4x per level)
 
 kernel void pyramid_downsample_4x(
@@ -684,11 +792,17 @@ kernel void pixel_color_matrix_realtone(
 
 // MARK: - Stage 6: HDR+ Multi-Scale Laplacian Exposure Fusion (Google HDR+ Section 6)
 
-static inline float3 reinhardRollOff(float3 c, float compress) {
-    // Smooth highlight shoulder that preserves color hue without clipping to harsh neon
+static inline float3 normalizedPixelRollOff(float3 c, float whitePoint) {
+    // Extended Reinhard highlight roll-off normalized so whitePoint maps cleanly to 1.0 (NEVER caps whites to dull gray!)
     float l = luminanceP3(c);
-    float newL = l / (1.0f + l * compress);
-    return c * (newL / max(l, 1e-6f));
+    if (l <= 1e-6f) return float3(0.0f);
+    float invW2 = 1.0f / max(whitePoint * whitePoint, 1.0f);
+    float newL = (l * (1.0f + l * invW2)) / (1.0f + l);
+    // Preserve natural color saturation while rolling speculars cleanly toward white
+    float scale = newL / l;
+    float3 mapped = c * scale;
+    float desat = smoothstep(0.75f, 1.05f, newL) * 0.22f;
+    return clamp(mix(mapped, float3(newL), desat), float3(0.0f), float3(1.0f));
 }
 
 kernel void exposure_fusion_synthetic_pair(
@@ -703,40 +817,43 @@ kernel void exposure_fusion_synthetic_pair(
     int h = int(hdrIn.get_height());
     if (int(gid.x) >= w || int(gid.y) >= h) return;
 
-    float evScale = exp2(params.brightnessSlider);
-    float3 hdr = hdrIn.read(gid).rgb * evScale;
+    // Slight exposure normalization (+0.35 EV baseline for crisp, bright linear DNG midtones)
+    float evScale = exp2(params.brightnessSlider + 0.35f);
+    float3 hdr = max(hdrIn.read(gid).rgb, float3(0.0f)) * evScale;
 
-    // Virtual Exposure 1: Short (highlight-preserving)
-    float3 shortLin = reinhardRollOff(hdr * params.shortGain, 0.35f * params.highlightCompress);
+    // Virtual Exposure 1: Highlight-preserving Short exposure (clean whites all the way to 1.0!)
+    float3 shortLin = normalizedPixelRollOff(hdr * params.shortGain, 2.2f * params.highlightCompress);
     float3 shortDisp = srgbEncode3(shortLin);
 
-    // Virtual Exposure 2: Long (shadow-lifted, controlled by Pixel Shadows slider)
-    float effectiveLongGain = params.longGain * exp2(params.shadowSlider * 0.95f);
-    float3 longLin = reinhardRollOff(hdr * effectiveLongGain, 0.85f * params.highlightCompress);
+    // Virtual Exposure 2: Shadow-lifting Long exposure (controlled by Pixel Shadows slider; keeps blacks clean!)
+    float effectiveLongGain = max(params.longGain * exp2(params.shadowSlider * 0.90f), 1.15f);
+    float3 longLin = normalizedPixelRollOff(hdr * effectiveLongGain, 3.2f * params.highlightCompress);
     float3 longDisp = srgbEncode3(longLin);
 
-    // Mertens well-exposedness weights (Gaussian centered at 0.5 with sigma = 0.22)
-    float3 dShort = shortDisp - float3(0.5f);
-    float3 dLong  = longDisp  - float3(0.5f);
-    float wShortE = exp(-dot(dShort, dShort) / (2.0f * 0.22f * 0.22f * 3.0f));
-    float wLongE  = exp(-dot(dLong,  dLong)  / (2.0f * 0.22f * 0.22f * 3.0f));
+    // Mertens well-exposedness weights with shadow anchor so deep darks stay crisp instead of milky gray
+    float3 dShort = shortDisp - float3(0.55f);
+    float3 dLong  = longDisp  - float3(0.48f);
+    float wShortE = exp(-dot(dShort, dShort) / (2.0f * 0.26f * 0.26f * 3.0f));
+    float wLongE  = exp(-dot(dLong,  dLong)  / (2.0f * 0.24f * 0.24f * 3.0f));
+
+    // Gate long-exposure blend in very dark pixels (luma < 0.015) so black TVs/night skies stay pure black!
+    float lCenter = luminanceP3(hdr);
+    float deepBlackAnchor = smoothstep(0.004f, 0.032f, lCenter);
 
     // Local Laplacian contrast measure
     int2 pL = int2(max(int(gid.x) - 1, 0), int(gid.y));
     int2 pR = int2(min(int(gid.x) + 1, w - 1), int(gid.y));
     int2 pU = int2(int(gid.x), max(int(gid.y) - 1, 0));
     int2 pD = int2(int(gid.x), min(int(gid.y) + 1, h - 1));
-    float lCenter = luminanceP3(hdr);
     float lLap = abs(4.0f * lCenter - (luminanceP3(hdrIn.read(uint2(pL)).rgb) +
                                        luminanceP3(hdrIn.read(uint2(pR)).rgb) +
                                        luminanceP3(hdrIn.read(uint2(pU)).rgb) +
                                        luminanceP3(hdrIn.read(uint2(pD)).rgb)) * evScale);
-    float contrastBoost = 1.0f + lLap * params.contrastWeight * 2.0f;
+    float contrastBoost = 1.0f + lLap * params.contrastWeight * 2.2f;
 
-    // Normalized blend weight for the shadow-lifted virtual exposure (wLong)
     float wS = pow(max(wShortE, 1e-4f), params.exposedWeight) * contrastBoost;
-    float wL = pow(max(wLongE,  1e-4f), params.exposedWeight) * params.localToneStrength;
-    float longFraction = clamp(wL / max(wS + wL, 1e-5f), 0.0f, 1.0f);
+    float wL = pow(max(wLongE,  1e-4f), params.exposedWeight) * params.localToneStrength * deepBlackAnchor;
+    float longFraction = clamp(wL / max(wS + wL, 1e-5f), 0.0f, 0.72f);
 
     shortExpOut.write(float4(shortDisp, 1.0f), gid);
     longExpOut.write(float4(longDisp, 1.0f), gid);
@@ -848,8 +965,7 @@ kernel void pixel_filmic_grade_and_sharpen(
 
     float3 c = fusedIn.read(gid).rgb;
 
-    // 1. Halo-free small-radius unsharp mask (Luminance-only + edge-threshold gated!)
-    //    Crisp Pixel optical micro-texture without iPhone's thick white edge halos
+    // 1. Dual-radius Pixel halo-free optical sharpening (fine 3x3 micro-detail + medium 5x5 structure)
     float3 blur3x3 = float3(0.0f);
     for (int dy = -1; dy <= 1; ++dy) {
         for (int dx = -1; dx <= 1; ++dx) {
@@ -862,30 +978,32 @@ kernel void pixel_filmic_grade_and_sharpen(
     float lB = luminanceP3(blur3x3);
     float detail = lC - lB;
     float absDetail = abs(detail);
-    // Coring: ignore tiny noise below threshold, soft-clip extreme edges to prevent halos!
+    // Coring: ignore tiny sensor noise below threshold, soft-clip extreme high-contrast edges to prevent halos
     float gated = sign(detail) * max(absDetail - params.sharpenThreshold, 0.0f);
-    float haloLimited = gated / (1.0f + abs(gated) * 8.0f);
-    float sharpenedL = clamp(lC + haloLimited * params.sharpenAmount, 0.0f, 1.0f);
+    float haloLimited = gated / (1.0f + abs(gated) * 5.0f);
+    float sharpenedL = clamp(lC + haloLimited * (params.sharpenAmount * 1.45f), 0.0f, 1.0f);
     c *= (sharpenedL / max(lC, 1e-4f));
 
-    // 2. Micro-Contrast / Dehaze local punch (wider 5-tap ring)
+    // 2. Micro-Contrast / Dehaze local clarity punch (removes any lingering optical veil!)
     float3 wideBlur = (
-        fusedIn.read(uint2(clamp(int2(gid) + int2(-3, 0), int2(0), int2(w - 1, h - 1)))).rgb +
-        fusedIn.read(uint2(clamp(int2(gid) + int2( 3, 0), int2(0), int2(w - 1, h - 1)))).rgb +
-        fusedIn.read(uint2(clamp(int2(gid) + int2( 0,-3), int2(0), int2(w - 1, h - 1)))).rgb +
-        fusedIn.read(uint2(clamp(int2(gid) + int2( 0, 3), int2(0), int2(w - 1, h - 1)))).rgb
-    ) * 0.25f;
+        fusedIn.read(uint2(clamp(int2(gid) + int2(-4, 0), int2(0), int2(w - 1, h - 1)))).rgb +
+        fusedIn.read(uint2(clamp(int2(gid) + int2( 4, 0), int2(0), int2(w - 1, h - 1)))).rgb +
+        fusedIn.read(uint2(clamp(int2(gid) + int2( 0,-4), int2(0), int2(w - 1, h - 1)))).rgb +
+        fusedIn.read(uint2(clamp(int2(gid) + int2( 0, 4), int2(0), int2(w - 1, h - 1)))).rgb +
+        fusedIn.read(uint2(clamp(int2(gid) + int2(-3,-3), int2(0), int2(w - 1, h - 1)))).rgb +
+        fusedIn.read(uint2(clamp(int2(gid) + int2( 3, 3), int2(0), int2(w - 1, h - 1)))).rgb
+    ) * (1.0f / 6.0f);
     float wideDelta = luminanceP3(c) - luminanceP3(wideBlur);
-    c = clamp(c + float3(wideDelta * params.microContrast * 0.35f), float3(0.0f), float3(1.0f));
+    c = clamp(c + float3(wideDelta * params.microContrast * 0.55f), float3(0.0f), float3(1.0f));
 
-    // 3. Pixel Signature S-Curve + Deep Shadow Anchor (keeps shadows crisp & dark, never muddy gray)
-    float bp = params.blackPoint;
-    c = clamp((c - bp) / max(1.0f - bp, 0.5f), float3(0.0f), float3(1.0f));
+    // 3. Pixel Signature S-Curve + Deep Shadow Anchor + Clean White Stretch (zero milky veil!)
+    float bp = max(params.blackPoint, 0.015f);
+    // Stretch dynamic range cleanly so darks hit true black and bright whites hit crisp 1.0
+    c = clamp((c - bp) / max(0.96f - bp, 0.5f), float3(0.0f), float3(1.0f));
 
     // Smooth cubic S-curve in perceptual space
     float3 sCurved = c * c * (3.0f - 2.0f * c);
-    // Preserve highlight luminance slightly better than pure smoothstep
-    float3 pixelCurve = mix(c, sCurved, params.sCurveStrength * 0.55f);
+    float3 pixelCurve = mix(c, sCurved, params.sCurveStrength * 0.62f);
 
     // 4. Optional subtle organic film grain (prevents digital plastic look in shadows)
     if (params.grainAmount > 0.0005f) {

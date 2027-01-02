@@ -17,6 +17,7 @@ import CoreVideo
 import Foundation
 import ImageIO
 import Metal
+import UniformTypeIdentifiers
 import simd
 
 // MARK: - Captured Raw Frame Descriptor
@@ -72,6 +73,10 @@ public final class HDRPlusPipeline: @unchecked Sendable {
     }
 
     /// Runs the complete HDR+ / Super-Res RAW fusion pipeline on a burst of Bayer RAW frames.
+    /// Uses factory-calibrated flat-linear CIRAWFilter DNG decoding (with ALL Apple Smart HDR /
+    /// Deep Fusion / local tone mapping / sharpening disabled = 0.0) so BlackLevel, WhiteLevel,
+    /// 2D Lens Shading (eliminating optical veil/glare), Bad Pixel Map, and Dual-Illuminant Color
+    /// Matrix are 100% factory-exact on every iPhone lens — then runs our Metal HDR+ align & merge!
     public func processRawBurst(
         frames: [RawBurstFrame],
         tuning: LibPatcherConfig,
@@ -83,6 +88,19 @@ public final class HDRPlusPipeline: @unchecked Sendable {
     ) throws -> HDRPlusMergeResult {
         guard let refFrame = frames.first else {
             throw PixelPipelineError.emptyBurst
+        }
+
+        // Primary path: factory-calibrated flat-linear DNG decoding + exposure-normalized Metal RGB HDR+ merge
+        if refFrame.rawDNGData != nil {
+            if let calibratedResult = try? processCalibratedLinearDNGs(
+                frames: frames,
+                tuning: tuning,
+                whiteBalanceTempShift: whiteBalanceTempShift,
+                whiteBalanceTintShift: whiteBalanceTintShift,
+                progressHandler: progressHandler
+            ) {
+                return calibratedResult
+            }
         }
 
         let width = CVPixelBufferGetWidth(refFrame.pixelBuffer)
@@ -172,12 +190,13 @@ public final class HDRPlusPipeline: @unchecked Sendable {
             )
             let clampedGain = min(max(expRatio, 0.25), 8.0)
 
+            // CRITICAL: normalize exposure BEFORE pyramid alignment so -EV and 0EV frames match brightness!
             try encodeLinearize(
                 rawTex: altUpload,
                 linearOut: altLinearTex,
                 halfLumaOut: altHalfLuma,
                 frame: alt,
-                relativeGain: 1.0,
+                relativeGain: clampedGain,
                 pso: linearizePSO
             )
 
@@ -201,7 +220,7 @@ public final class HDRPlusPipeline: @unchecked Sendable {
                     cfaPattern: refFrame.cfaPattern,
                     noiseSigma: sqrt(noiseAlpha * 0.18 + noiseBeta),
                     sharpness: tuning.superResSharpness,
-                    frameGain: clampedGain,
+                    frameGain: 1.0,
                     zoomFactor: Float(zoomFactor),
                     pso: superResPSO
                 )
@@ -216,7 +235,7 @@ public final class HDRPlusPipeline: @unchecked Sendable {
                     tileSize: tileSize,
                     noiseAlpha: noiseAlpha,
                     noiseBeta: noiseBeta,
-                    frameGain: clampedGain,
+                    frameGain: 1.0,
                     pso: mergePSO
                 )
             }
@@ -697,6 +716,267 @@ public final class HDRPlusPipeline: @unchecked Sendable {
         enc.setTexture(outTex, index: 1)
         enc.setBytes(&params, length: MemoryLayout<T>.stride, index: 0)
         context.dispatch2D(encoder: enc, pipeline: pso, width: outTex.width, height: outTex.height)
+        enc.endEncoding()
+        cmd.commit()
+        cmd.waitUntilCompleted()
+    }
+
+    // MARK: - Factory-Calibrated Flat-Linear DNG Multi-Frame HDR+ Pipeline
+
+    private func decodeFlatLinearDNG(_ dngData: Data, to targetTex: MTLTexture?) -> MTLTexture? {
+        guard let rawFilter = CIRAWFilter(imageData: dngData, identifierHint: UTType.rawImage.identifier) else {
+            return nil
+        }
+        // Disable ALL Apple Smart HDR / Deep Fusion / Local Tone Map / Oversharpening!
+        // Keep ONLY Apple's exact factory sensor calibration (Black/White level, 2D Lens Shading,
+        // Bad Pixel Map, Optical Demosaic, and Dual-Illuminant Color Matrix -> Linear Display P3).
+        rawFilter.boostAmount = 0.0
+        rawFilter.boostShadowAmount = 0.0
+        rawFilter.localToneMapAmount = 0.0
+        rawFilter.luminanceNoiseReductionAmount = 0.0
+        rawFilter.colorNoiseReductionAmount = 0.35
+        rawFilter.sharpnessAmount = 0.0
+        rawFilter.detailAmount = 0.0
+        rawFilter.contrastAmount = 0.0
+        rawFilter.isGamutMappingEnabled = true
+        rawFilter.isLensCorrectionEnabled = true
+        rawFilter.orientation = .up
+
+        guard var ciImg = rawFilter.outputImage else { return nil }
+        let ext = ciImg.extent
+        let w = max(Int(round(ext.width)), 1)
+        let h = max(Int(round(ext.height)), 1)
+        if ext.origin != .zero {
+            ciImg = ciImg.transformed(by: CGAffineTransform(translationX: -ext.minX, y: -ext.minY))
+        }
+        // Flip CIImage Y to Metal top-left origin so all downstream Metal kernels match pixel-for-pixel
+        let metalOriented = ciImg.transformed(
+            by: CGAffineTransform(scaleX: 1, y: -1).translatedBy(x: 0, y: -CGFloat(h))
+        )
+
+        let dst: MTLTexture
+        if let reuse = targetTex, reuse.width == w, reuse.height == h {
+            dst = reuse
+        } else if let allocated = context.makeTexture(width: w, height: h, pixelFormat: .rgba16Float) {
+            dst = allocated
+        } else {
+            return nil
+        }
+
+        guard let cmd = context.commandQueue.makeCommandBuffer() else { return nil }
+        let linearP3 = CGColorSpace(name: CGColorSpace.extendedLinearDisplayP3) ?? CGColorSpaceCreateDeviceRGB()
+        context.ciContext.render(
+            metalOriented,
+            to: dst,
+            commandBuffer: cmd,
+            bounds: CGRect(x: 0, y: 0, width: w, height: h),
+            colorSpace: linearP3
+        )
+        cmd.commit()
+        cmd.waitUntilCompleted()
+        return dst
+    }
+
+    private func processCalibratedLinearDNGs(
+        frames: [RawBurstFrame],
+        tuning: LibPatcherConfig,
+        whiteBalanceTempShift: Float,
+        whiteBalanceTintShift: Float,
+        progressHandler: (@Sendable (Double) -> Void)?
+    ) throws -> HDRPlusMergeResult {
+        // Pick the 0 EV (brightest/cleanest shadow) frame as the HDR+ reference frame
+        let refIdx = frames.indices.max(by: { frames[$0].evBias < frames[$1].evBias }) ?? 0
+        let refFrame = frames[refIdx]
+        guard let refDNG = refFrame.rawDNGData,
+              let refRGBTex = decodeFlatLinearDNG(refDNG, to: nil) else {
+            throw PixelPipelineError.textureAllocationFailed
+        }
+
+        let width = refRGBTex.width
+        let height = refRGBTex.height
+        let halfW = max(width / 2, 1)
+        let halfH = max(height / 2, 1)
+
+        let rgbLumaPSO     = try context.computePipeline(named: "rgb_to_half_luma")
+        let downsamplePSO  = try context.computePipeline(named: "pyramid_downsample_4x")
+        let alignPSO       = try context.computePipeline(named: "tile_align_coarse_to_fine")
+        let mergeRGBPSO    = try context.computePipeline(named: "robust_temporal_merge_rgb")
+        let normRGBPSO     = try context.computePipeline(named: "normalize_merged_rgb")
+        let colorSciencePSO = try context.computePipeline(named: "pixel_color_matrix_realtone")
+
+        guard let refHalfLuma  = context.makeTexture(width: halfW, height: halfH, pixelFormat: .r16Float),
+              let altHalfLuma  = context.makeTexture(width: halfW, height: halfH, pixelFormat: .r16Float),
+              let altRGBTex    = context.makeTexture(width: width, height: height, pixelFormat: .rgba16Float),
+              let accumSum     = context.makeTexture(width: width, height: height, pixelFormat: .rgba32Float),
+              let accumWeight  = context.makeTexture(width: width, height: height, pixelFormat: .r32Float) else {
+            throw PixelPipelineError.textureAllocationFailed
+        }
+
+        try encodeRGBToHalfLuma(rgbIn: refRGBTex, halfLumaOut: refHalfLuma, gain: 1.0, pso: rgbLumaPSO)
+        let refPyramid = try buildAlignmentPyramid(level0: refHalfLuma, downsamplePSO: downsamplePSO)
+
+        // Seed accumSum = refRGBTex (converted via single-pass normalize seed) and accumWeight = 1.0
+        try seedRGBAccumulators(refRGB: refRGBTex, accumSum: accumSum, accumWeight: accumWeight)
+        progressHandler?(0.20)
+
+        let isoNorm = max(refFrame.iso / 100.0, 0.5)
+        let noiseAlpha: Float = 0.00032 * isoNorm
+        let noiseBeta: Float  = 0.000012 * isoNorm * isoNorm
+
+        let tileSize: UInt32 = 16
+        let fineGridW = max((halfW + Int(tileSize) - 1) / Int(tileSize), 1)
+        let fineGridH = max((halfH + Int(tileSize) - 1) / Int(tileSize), 1)
+
+        var mergedCount = 1
+        for (idx, alt) in frames.enumerated() where idx != refIdx {
+            guard let altDNG = alt.rawDNGData,
+                  let decodedAlt = decodeFlatLinearDNG(altDNG, to: altRGBTex) else { continue }
+
+            let expRatio = Float(
+                (refFrame.exposureDuration * Double(max(refFrame.iso, 1))) /
+                max(alt.exposureDuration * Double(max(alt.iso, 1)), 1e-7)
+            )
+            let clampedGain = min(max(expRatio, 0.25), 8.0)
+
+            // Exposure-normalized perceptual luma -> exact sub-pixel pyramid alignment across EV brackets!
+            try encodeRGBToHalfLuma(rgbIn: decodedAlt, halfLumaOut: altHalfLuma, gain: clampedGain, pso: rgbLumaPSO)
+            let altPyramid = try buildAlignmentPyramid(level0: altHalfLuma, downsamplePSO: downsamplePSO)
+            let fineFlow = try runHierarchicalAlignment(
+                refPyramid: refPyramid,
+                altPyramid: altPyramid,
+                tileSize: tileSize,
+                alignPSO: alignPSO
+            )
+
+            try encodeTemporalMergeRGB(
+                refRGB: refRGBTex,
+                altRGB: decodedAlt,
+                flowGrid: fineFlow,
+                accumSum: accumSum,
+                accumWeight: accumWeight,
+                tileGrid: SIMD2<UInt32>(UInt32(fineGridW), UInt32(fineGridH)),
+                tileSize: tileSize,
+                noiseAlpha: noiseAlpha,
+                noiseBeta: noiseBeta,
+                frameGain: clampedGain,
+                pso: mergeRGBPSO
+            )
+
+            mergedCount += 1
+            let frac = 0.20 + 0.65 * (Double(mergedCount - 1) / Double(max(frames.count - 1, 1)))
+            progressHandler?(frac)
+        }
+
+        guard let mergedRGB = context.makeTexture(width: width, height: height, pixelFormat: .rgba16Float),
+              let gradedRGB = context.makeTexture(width: width, height: height, pixelFormat: .rgba16Float) else {
+            throw PixelPipelineError.textureAllocationFailed
+        }
+
+        try encodeSimple3Tex(t0: accumSum, t1: accumWeight, t2: mergedRGB, width: width, height: height, pso: normRGBPSO)
+
+        // Apply Pixel Neutral AWB + Real Tone Skin Science + Vibrance (Identity CCM because CIRAWFilter already applied exact factory CCM!)
+        let userWB = SIMD4<Float>(
+            1.0 + whiteBalanceTempShift * 0.25 + whiteBalanceTintShift * 0.06,
+            1.0 - whiteBalanceTintShift * 0.10,
+            1.0 - whiteBalanceTempShift * 0.25 + whiteBalanceTintShift * 0.06,
+            1.0
+        )
+        var colorParams = ColorScienceParams(
+            wbGains: userWB,
+            ccmRow0: SIMD4<Float>(1, 0, 0, 0),
+            ccmRow1: SIMD4<Float>(0, 1, 0, 0),
+            ccmRow2: SIMD4<Float>(0, 0, 1, 0),
+            saturation: tuning.saturation,
+            vibrance: tuning.vibrance,
+            realToneStrength: tuning.realToneStrength,
+            wbCoolBias: tuning.wbCoolBias
+        )
+        try encodeWithParams(inTex: mergedRGB, outTex: gradedRGB, params: &colorParams, pso: colorSciencePSO)
+
+        progressHandler?(0.92)
+        let snrDB = 10.0 * log10(Float(max(mergedCount, 1)))
+        return HDRPlusMergeResult(
+            linearRGBTexture: gradedRGB,
+            mergedFrameCount: mergedCount,
+            usedSuperRes: false,
+            estimatedSNRBoostDB: snrDB,
+            width: width,
+            height: height
+        )
+    }
+
+    private func encodeRGBToHalfLuma(
+        rgbIn: MTLTexture,
+        halfLumaOut: MTLTexture,
+        gain: Float,
+        pso: MTLComputePipelineState
+    ) throws {
+        guard let cmd = context.commandQueue.makeCommandBuffer(),
+              let enc = cmd.makeComputeCommandEncoder() else {
+            throw PixelPipelineError.commandEncodingFailed
+        }
+        var g = gain
+        enc.setTexture(rgbIn, index: 0)
+        enc.setTexture(halfLumaOut, index: 1)
+        enc.setBytes(&g, length: MemoryLayout<Float>.stride, index: 0)
+        context.dispatch2D(encoder: enc, pipeline: pso, width: halfLumaOut.width, height: halfLumaOut.height)
+        enc.endEncoding()
+        cmd.commit()
+        cmd.waitUntilCompleted()
+    }
+
+    private func seedRGBAccumulators(
+        refRGB: MTLTexture,
+        accumSum: MTLTexture,
+        accumWeight: MTLTexture
+    ) throws {
+        let linearP3 = CGColorSpace(name: CGColorSpace.extendedLinearDisplayP3) ?? CGColorSpaceCreateDeviceRGB()
+        guard let refCI = CIImage(mtlTexture: refRGB, options: [.colorSpace: linearP3]),
+              let cmd = context.commandQueue.makeCommandBuffer() else {
+            throw PixelPipelineError.commandEncodingFailed
+        }
+        let bounds = CGRect(x: 0, y: 0, width: refRGB.width, height: refRGB.height)
+        context.ciContext.render(refCI, to: accumSum, commandBuffer: cmd, bounds: bounds, colorSpace: linearP3)
+
+        let ones = CIImage(color: CIColor(red: 1, green: 1, blue: 1, alpha: 1)).cropped(to: bounds)
+        context.ciContext.render(ones, to: accumWeight, commandBuffer: cmd, bounds: bounds, colorSpace: CGColorSpaceCreateDeviceGray())
+        cmd.commit()
+        cmd.waitUntilCompleted()
+    }
+
+    private func encodeTemporalMergeRGB(
+        refRGB: MTLTexture,
+        altRGB: MTLTexture,
+        flowGrid: MTLTexture,
+        accumSum: MTLTexture,
+        accumWeight: MTLTexture,
+        tileGrid: SIMD2<UInt32>,
+        tileSize: UInt32,
+        noiseAlpha: Float,
+        noiseBeta: Float,
+        frameGain: Float,
+        pso: MTLComputePipelineState
+    ) throws {
+        guard let cmd = context.commandQueue.makeCommandBuffer(),
+              let enc = cmd.makeComputeCommandEncoder() else {
+            throw PixelPipelineError.commandEncodingFailed
+        }
+        var params = TemporalMergeParams(
+            tileGridSize: tileGrid,
+            tileSize: tileSize,
+            noiseAlpha: noiseAlpha,
+            noiseBeta: noiseBeta,
+            motionThreshold: 2.2, // Strict motion rejection -> crisp razor-sharp edges, zero ghosting!
+            frameGain: frameGain,
+            highlightWeight: 0.72
+        )
+        enc.setTexture(refRGB, index: 0)
+        enc.setTexture(altRGB, index: 1)
+        enc.setTexture(flowGrid, index: 2)
+        enc.setTexture(accumSum, index: 3)
+        enc.setTexture(accumWeight, index: 4)
+        enc.setBytes(&params, length: MemoryLayout<TemporalMergeParams>.stride, index: 0)
+        context.dispatch2D(encoder: enc, pipeline: pso, width: refRGB.width, height: refRGB.height)
         enc.endEncoding()
         cmd.commit()
         cmd.waitUntilCompleted()
