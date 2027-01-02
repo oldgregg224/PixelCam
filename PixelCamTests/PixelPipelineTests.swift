@@ -125,4 +125,41 @@ final class PixelPipelineTests: XCTestCase {
         )
         XCTAssertEqual(report.badgeSummary, "Face Unblur • NAFNet • Subject")
     }
+
+    func testDigitalZoomCropAndSafeSuperResSizing() {
+        // 1x optical: full uncropped 12MP sensor
+        let crop1x = HDRPlusPipeline.digitalZoomCropRect(width: 4032, height: 3024, digitalZoom: 1.0)
+        XCTAssertEqual(crop1x, CGRect(x: 0, y: 0, width: 4032, height: 3024))
+
+        // 2x digital zoom on 12MP Wide: exact centered 2016x1512 ROI (even-aligned)
+        let crop2x = HDRPlusPipeline.digitalZoomCropRect(width: 4032, height: 3024, digitalZoom: 2.0)
+        XCTAssertEqual(crop2x, CGRect(x: 1008, y: 756, width: 2016, height: 1512))
+
+        // Super-Res ON at 2x smoothly restores crisp 12MP (4032x3024) and NEVER exceeds 4032px wide (no 864MB OOM!)
+        let sr2x = HDRPlusPipeline.superResOutputSize(
+            croppedWidth: Int(crop2x.width),
+            croppedHeight: Int(crop2x.height),
+            digitalZoom: 2.0,
+            superResEnabled: true
+        )
+        XCTAssertEqual(sr2x.width, 4032)
+        XCTAssertEqual(sr2x.height, 3024)
+
+        // Super-Res OFF at 2x keeps cropped native 2016x1512 dimensions
+        let noSr2x = HDRPlusPipeline.superResOutputSize(
+            croppedWidth: Int(crop2x.width),
+            croppedHeight: Int(crop2x.height),
+            digitalZoom: 2.0,
+            superResEnabled: false
+        )
+        XCTAssertEqual(noSr2x.width, 2016)
+        XCTAssertEqual(noSr2x.height, 1512)
+
+        // Extreme digital zoom (30x) clamps safely to minimum valid even tileable dimensions (>= 256)
+        let crop30x = HDRPlusPipeline.digitalZoomCropRect(width: 4032, height: 3024, digitalZoom: 30.0)
+        XCTAssertGreaterThanOrEqual(crop30x.width, 256)
+        XCTAssertGreaterThanOrEqual(crop30x.height, 256)
+        XCTAssertEqual(Int(crop30x.width) % 2, 0)
+        XCTAssertEqual(Int(crop30x.height) % 2, 0)
+    }
 }

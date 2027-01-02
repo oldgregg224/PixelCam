@@ -34,6 +34,7 @@ public struct RawBurstFrame: @unchecked Sendable {
     public let wbGains: SIMD4<Float>       // (rGain, gGain, bGain, 1.0)
     public let colorMatrix: (SIMD4<Float>, SIMD4<Float>, SIMD4<Float>)
     public let exifOrientation: Int32
+    public let digitalZoomFactor: CGFloat
     public let depthData: AVDepthData?
     public let portraitMatte: AVPortraitEffectsMatte?
 }
@@ -72,6 +73,48 @@ public final class HDRPlusPipeline: @unchecked Sendable {
         self.context = context
     }
 
+    /// Computes an even-aligned centered crop rectangle matching AVFoundation's videoZoomFactor framing.
+    public static func digitalZoomCropRect(width: Int, height: Int, digitalZoom: CGFloat) -> CGRect {
+        let w = max(width, 2)
+        let h = max(height, 2)
+        let z = max(digitalZoom, 1.0)
+        guard z > 1.01 else {
+            return CGRect(x: 0, y: 0, width: w, height: h)
+        }
+        let rawCropW = Int(floor(CGFloat(w) / z))
+        let rawCropH = Int(floor(CGFloat(h) / z))
+        let minW = min(w, 256)
+        let minH = min(h, 256)
+        let cropW = max((min(max(rawCropW, minW), w) / 2) * 2, 2)
+        let cropH = max((min(max(rawCropH, minH), h) / 2) * 2, 2)
+        let originX = max(((w - cropW) / 2 / 2) * 2, 0)
+        let originY = max(((h - cropH) / 2 / 2) * 2, 0)
+        return CGRect(x: originX, y: originY, width: cropW, height: cropH)
+    }
+
+    /// Computes a memory-safe Super-Res output size (capped at 12MP / 4032px wide so iOS never OOMs).
+    public static func superResOutputSize(
+        croppedWidth: Int,
+        croppedHeight: Int,
+        digitalZoom: CGFloat,
+        superResEnabled: Bool
+    ) -> (width: Int, height: Int) {
+        let cw = max(croppedWidth, 2)
+        let ch = max(croppedHeight, 2)
+        guard superResEnabled && digitalZoom > 1.05 && cw < 3800 else {
+            return (cw, ch)
+        }
+        let maxLongEdge: CGFloat = 4032.0
+        let longEdge = CGFloat(max(cw, ch))
+        let desiredScale = min(min(digitalZoom, 2.0), maxLongEdge / max(longEdge, 1.0))
+        guard desiredScale > 1.05 else {
+            return (cw, ch)
+        }
+        let outW = max((Int(round(CGFloat(cw) * desiredScale)) / 2) * 2, cw)
+        let outH = max((Int(round(CGFloat(ch) * desiredScale)) / 2) * 2, ch)
+        return (outW, outH)
+    }
+
     /// Runs the complete HDR+ / Super-Res RAW fusion pipeline on a burst of Bayer RAW frames.
     /// Uses factory-calibrated flat-linear CIRAWFilter DNG decoding (with ALL Apple Smart HDR /
     /// Deep Fusion / local tone mapping / sharpening disabled = 0.0) so BlackLevel, WhiteLevel,
@@ -90,11 +133,16 @@ public final class HDRPlusPipeline: @unchecked Sendable {
             throw PixelPipelineError.emptyBurst
         }
 
+        // Actual digital crop factor on the physical sensor (1.0 on optical 0.5x/1x/3x/5x; 2.0 on 2x Wide crop)
+        let sensorDigitalZoom = max(refFrame.digitalZoomFactor, 1.0)
+
         // Primary path: factory-calibrated flat-linear DNG decoding + exposure-normalized Metal RGB HDR+ merge
         if refFrame.rawDNGData != nil {
             if let calibratedResult = try? processCalibratedLinearDNGs(
                 frames: frames,
                 tuning: tuning,
+                digitalZoom: sensorDigitalZoom,
+                superResEnabled: superResEnabled,
                 whiteBalanceTempShift: whiteBalanceTempShift,
                 whiteBalanceTintShift: whiteBalanceTintShift,
                 progressHandler: progressHandler
@@ -114,8 +162,6 @@ public final class HDRPlusPipeline: @unchecked Sendable {
         let alignPSO         = try context.computePipeline(named: "tile_align_coarse_to_fine")
         let mergePSO         = try context.computePipeline(named: "robust_temporal_merge_bayer")
         let normMergePSO     = try context.computePipeline(named: "normalize_merged_bayer")
-        let superResPSO      = try context.computePipeline(named: "super_res_drizzle_accumulate")
-        let normSuperResPSO  = try context.computePipeline(named: "normalize_super_res_rgb")
         let demosaicPSO      = try context.computePipeline(named: "demosaic_malvar_he_cutler")
         let denoisePSO       = try context.computePipeline(named: "pixel_chroma_luma_denoise")
         let colorSciencePSO  = try context.computePipeline(named: "pixel_color_matrix_realtone")
@@ -151,18 +197,6 @@ public final class HDRPlusPipeline: @unchecked Sendable {
         )
 
         progressHandler?(0.15)
-
-        // Decide whether to activate Sabre / Handheld Multi-Frame Super-Resolution
-        let activateSuperRes = superResEnabled && zoomFactor >= 1.5 && frames.count >= 4 && width <= 4200
-        let hrW = activateSuperRes ? min(width * 2, 6000) : width
-        let hrH = activateSuperRes ? min(height * 2, 4500) : height
-
-        var hrSumTex: MTLTexture?
-        var hrWeightTex: MTLTexture?
-        if activateSuperRes {
-            hrSumTex = context.makeTexture(width: hrW, height: hrH, pixelFormat: .rgba32Float)
-            hrWeightTex = context.makeTexture(width: hrW, height: hrH, pixelFormat: .rgba32Float)
-        }
 
         // ISO-calibrated sensor noise model (shot noise alpha + read noise beta)
         let isoNorm = max(refFrame.iso / 100.0, 0.5)
@@ -208,72 +242,40 @@ public final class HDRPlusPipeline: @unchecked Sendable {
                 alignPSO: alignPSO
             )
 
-            if activateSuperRes, let hrSum = hrSumTex, let hrWgt = hrWeightTex {
-                try encodeSuperResAccumulate(
-                    altBayer: altLinearTex,
-                    refBayer: refLinearTex,
-                    flowGrid: fineFlow,
-                    hrSum: hrSum,
-                    hrWeight: hrWgt,
-                    tileGrid: SIMD2<UInt32>(UInt32(fineGridW), UInt32(fineGridH)),
-                    tileSize: tileSize,
-                    cfaPattern: refFrame.cfaPattern,
-                    noiseSigma: sqrt(noiseAlpha * 0.18 + noiseBeta),
-                    sharpness: tuning.superResSharpness,
-                    frameGain: 1.0,
-                    zoomFactor: Float(zoomFactor),
-                    pso: superResPSO
-                )
-            } else {
-                try encodeTemporalMerge(
-                    refBayer: refLinearTex,
-                    altBayer: altLinearTex,
-                    flowGrid: fineFlow,
-                    accumSum: accumSum,
-                    accumWeight: accumWeight,
-                    tileGrid: SIMD2<UInt32>(UInt32(fineGridW), UInt32(fineGridH)),
-                    tileSize: tileSize,
-                    noiseAlpha: noiseAlpha,
-                    noiseBeta: noiseBeta,
-                    frameGain: 1.0,
-                    pso: mergePSO
-                )
-            }
+            try encodeTemporalMerge(
+                refBayer: refLinearTex,
+                altBayer: altLinearTex,
+                flowGrid: fineFlow,
+                accumSum: accumSum,
+                accumWeight: accumWeight,
+                tileGrid: SIMD2<UInt32>(UInt32(fineGridW), UInt32(fineGridH)),
+                tileSize: tileSize,
+                noiseAlpha: noiseAlpha,
+                noiseBeta: noiseBeta,
+                frameGain: 1.0,
+                pso: mergePSO
+            )
 
             let frac = 0.15 + 0.55 * (Double(idx) / Double(max(frames.count - 1, 1)))
             progressHandler?(frac)
         }
 
-        // Stage 4: Finalize Merged Linear RGB (either Super-Res normalized or Demosaiced Bayer)
-        let demosaicedTex: MTLTexture
-        if activateSuperRes, let hrSum = hrSumTex, let hrWgt = hrWeightTex {
-            guard let outHR = context.makeTexture(width: hrW, height: hrH, pixelFormat: .rgba16Float) else {
-                throw PixelPipelineError.textureAllocationFailed
-            }
-            try encodeSimple3Tex(
-                t0: hrSum, t1: hrWgt, t2: outHR,
-                width: hrW, height: hrH,
-                pso: normSuperResPSO
-            )
-            demosaicedTex = outHR
-        } else {
-            guard let mergedBayer = context.makeTexture(width: width, height: height, pixelFormat: .r32Float),
-                  let rgbLinear   = context.makeTexture(width: width, height: height, pixelFormat: .rgba16Float) else {
-                throw PixelPipelineError.textureAllocationFailed
-            }
-            try encodeSimple3Tex(
-                t0: accumSum, t1: accumWeight, t2: mergedBayer,
-                width: width, height: height,
-                pso: normMergePSO
-            )
-            try encodeDemosaic(
-                bayerIn: mergedBayer,
-                rgbOut: rgbLinear,
-                cfaPattern: refFrame.cfaPattern,
-                pso: demosaicPSO
-            )
-            demosaicedTex = rgbLinear
+        // Stage 4: Finalize Merged Linear RGB (Demosaiced Bayer)
+        guard let mergedBayer = context.makeTexture(width: width, height: height, pixelFormat: .r32Float),
+              let demosaicedTex = context.makeTexture(width: width, height: height, pixelFormat: .rgba16Float) else {
+            throw PixelPipelineError.textureAllocationFailed
         }
+        try encodeSimple3Tex(
+            t0: accumSum, t1: accumWeight, t2: mergedBayer,
+            width: width, height: height,
+            pso: normMergePSO
+        )
+        try encodeDemosaic(
+            bayerIn: mergedBayer,
+            rgbOut: demosaicedTex,
+            cfaPattern: refFrame.cfaPattern,
+            pso: demosaicPSO
+        )
 
         progressHandler?(0.78)
 
@@ -326,16 +328,28 @@ public final class HDRPlusPipeline: @unchecked Sendable {
             pso: colorSciencePSO
         )
 
+        var finalTex = colorGradedTex
+        var usedSR = false
+        if sensorDigitalZoom > 1.01,
+           let zoomed = applyLinearCropAndScale(
+                texture: colorGradedTex,
+                digitalZoom: sensorDigitalZoom,
+                superResEnabled: superResEnabled
+           ) {
+            finalTex = zoomed.texture
+            usedSR = zoomed.usedSuperRes
+        }
+
         progressHandler?(0.90)
 
         let snrBoostDB = 10.0 * log10(Float(max(frames.count, 1)))
         return HDRPlusMergeResult(
-            linearRGBTexture: colorGradedTex,
+            linearRGBTexture: finalTex,
             mergedFrameCount: frames.count,
-            usedSuperRes: activateSuperRes,
+            usedSuperRes: usedSR,
             estimatedSNRBoostDB: snrBoostDB,
-            width: outW,
-            height: outH
+            width: finalTex.width,
+            height: finalTex.height
         )
     }
 
@@ -723,7 +737,11 @@ public final class HDRPlusPipeline: @unchecked Sendable {
 
     // MARK: - Factory-Calibrated Flat-Linear DNG Multi-Frame HDR+ Pipeline
 
-    private func decodeFlatLinearDNG(_ dngData: Data, to targetTex: MTLTexture?) -> MTLTexture? {
+    private func decodeFlatLinearDNG(
+        _ dngData: Data,
+        digitalZoom: CGFloat = 1.0,
+        to targetTex: MTLTexture?
+    ) -> MTLTexture? {
         guard let rawFilter = CIRAWFilter(imageData: dngData, identifierHint: UTType.rawImage.identifier) else {
             return nil
         }
@@ -744,11 +762,22 @@ public final class HDRPlusPipeline: @unchecked Sendable {
 
         guard var ciImg = rawFilter.outputImage else { return nil }
         let ext = ciImg.extent
-        let w = max(Int(round(ext.width)), 1)
-        let h = max(Int(round(ext.height)), 1)
+        let fullW = max(Int(round(ext.width)), 2)
+        let fullH = max(Int(round(ext.height)), 2)
         if ext.origin != .zero {
             ciImg = ciImg.transformed(by: CGAffineTransform(translationX: -ext.minX, y: -ext.minY))
         }
+
+        // Apply exact centered digital zoom crop (e.g. 2x Wide crop or pinch zoom) BEFORE allocating Metal textures
+        let cropRect = Self.digitalZoomCropRect(width: fullW, height: fullH, digitalZoom: digitalZoom)
+        let w = Int(cropRect.width)
+        let h = Int(cropRect.height)
+        if digitalZoom > 1.01 {
+            ciImg = ciImg
+                .cropped(to: cropRect)
+                .transformed(by: CGAffineTransform(translationX: -cropRect.minX, y: -cropRect.minY))
+        }
+
         // Flip CIImage Y to Metal top-left origin so all downstream Metal kernels match pixel-for-pixel
         let metalOriented = ciImg.transformed(
             by: CGAffineTransform(scaleX: 1, y: -1).translatedBy(x: 0, y: -CGFloat(h))
@@ -777,9 +806,97 @@ public final class HDRPlusPipeline: @unchecked Sendable {
         return dst
     }
 
+    private func applyLinearLanczosUpscale(
+        texture: MTLTexture,
+        targetWidth: Int,
+        targetHeight: Int
+    ) -> MTLTexture? {
+        guard targetWidth > texture.width || targetHeight > texture.height else { return texture }
+        let linearP3 = CGColorSpace(name: CGColorSpace.extendedLinearDisplayP3) ?? CGColorSpaceCreateDeviceRGB()
+        guard let srcCI = CIImage(mtlTexture: texture, options: [.colorSpace: linearP3]),
+              let filter = CIFilter(name: "CILanczosScaleTransform"),
+              let dst = context.makeTexture(width: targetWidth, height: targetHeight, pixelFormat: .rgba16Float),
+              let cmd = context.commandQueue.makeCommandBuffer() else {
+            return nil
+        }
+        let scaleY = CGFloat(targetHeight) / CGFloat(max(texture.height, 1))
+        let scaleX = CGFloat(targetWidth) / CGFloat(max(texture.width, 1))
+        let aspectRatio = scaleX / max(scaleY, 1e-4)
+
+        filter.setValue(srcCI.clampedToExtent(), forKey: kCIInputImageKey)
+        filter.setValue(scaleY, forKey: kCIInputScaleKey)
+        filter.setValue(aspectRatio, forKey: kCIInputAspectRatioKey)
+        guard let scaled = filter.outputImage else { return nil }
+
+        let bounds = CGRect(x: 0, y: 0, width: targetWidth, height: targetHeight)
+        context.ciContext.render(
+            scaled.cropped(to: bounds),
+            to: dst,
+            commandBuffer: cmd,
+            bounds: bounds,
+            colorSpace: linearP3
+        )
+        cmd.commit()
+        cmd.waitUntilCompleted()
+        return dst
+    }
+
+    private func applyLinearCropAndScale(
+        texture: MTLTexture,
+        digitalZoom: CGFloat,
+        superResEnabled: Bool
+    ) -> (texture: MTLTexture, usedSuperRes: Bool)? {
+        let cropRect = Self.digitalZoomCropRect(width: texture.width, height: texture.height, digitalZoom: digitalZoom)
+        let cw = Int(cropRect.width)
+        let ch = Int(cropRect.height)
+        let (outW, outH) = Self.superResOutputSize(
+            croppedWidth: cw,
+            croppedHeight: ch,
+            digitalZoom: digitalZoom,
+            superResEnabled: superResEnabled
+        )
+        let linearP3 = CGColorSpace(name: CGColorSpace.extendedLinearDisplayP3) ?? CGColorSpaceCreateDeviceRGB()
+        guard var ciImg = CIImage(mtlTexture: texture, options: [.colorSpace: linearP3]),
+              let dst = context.makeTexture(width: outW, height: outH, pixelFormat: .rgba16Float),
+              let cmd = context.commandQueue.makeCommandBuffer() else {
+            return nil
+        }
+
+        ciImg = ciImg
+            .cropped(to: cropRect)
+            .transformed(by: CGAffineTransform(translationX: -cropRect.minX, y: -cropRect.minY))
+
+        var usedSR = false
+        if outW > cw || outH > ch, let filter = CIFilter(name: "CILanczosScaleTransform") {
+            let scaleY = CGFloat(outH) / CGFloat(max(ch, 1))
+            let scaleX = CGFloat(outW) / CGFloat(max(cw, 1))
+            filter.setValue(ciImg.clampedToExtent(), forKey: kCIInputImageKey)
+            filter.setValue(scaleY, forKey: kCIInputScaleKey)
+            filter.setValue(scaleX / max(scaleY, 1e-4), forKey: kCIInputAspectRatioKey)
+            if let scaled = filter.outputImage {
+                ciImg = scaled
+                usedSR = true
+            }
+        }
+
+        let bounds = CGRect(x: 0, y: 0, width: outW, height: outH)
+        context.ciContext.render(
+            ciImg.cropped(to: bounds),
+            to: dst,
+            commandBuffer: cmd,
+            bounds: bounds,
+            colorSpace: linearP3
+        )
+        cmd.commit()
+        cmd.waitUntilCompleted()
+        return (dst, usedSR)
+    }
+
     private func processCalibratedLinearDNGs(
         frames: [RawBurstFrame],
         tuning: LibPatcherConfig,
+        digitalZoom: CGFloat,
+        superResEnabled: Bool,
         whiteBalanceTempShift: Float,
         whiteBalanceTintShift: Float,
         progressHandler: (@Sendable (Double) -> Void)?
@@ -788,7 +905,7 @@ public final class HDRPlusPipeline: @unchecked Sendable {
         let refIdx = frames.indices.max(by: { frames[$0].evBias < frames[$1].evBias }) ?? 0
         let refFrame = frames[refIdx]
         guard let refDNG = refFrame.rawDNGData,
-              let refRGBTex = decodeFlatLinearDNG(refDNG, to: nil) else {
+              let refRGBTex = decodeFlatLinearDNG(refDNG, digitalZoom: digitalZoom, to: nil) else {
             throw PixelPipelineError.textureAllocationFailed
         }
 
@@ -830,7 +947,9 @@ public final class HDRPlusPipeline: @unchecked Sendable {
         var mergedCount = 1
         for (idx, alt) in frames.enumerated() where idx != refIdx {
             guard let altDNG = alt.rawDNGData,
-                  let decodedAlt = decodeFlatLinearDNG(altDNG, to: altRGBTex) else { continue }
+                  let decodedAlt = decodeFlatLinearDNG(altDNG, digitalZoom: digitalZoom, to: altRGBTex),
+                  decodedAlt.width == width,
+                  decodedAlt.height == height else { continue }
 
             let expRatio = Float(
                 (refFrame.exposureDuration * Double(max(refFrame.iso, 1))) /
@@ -893,15 +1012,30 @@ public final class HDRPlusPipeline: @unchecked Sendable {
         )
         try encodeWithParams(inTex: mergedRGB, outTex: gradedRGB, params: &colorParams, pso: colorSciencePSO)
 
+        // Memory-safe Super-Res Lanczos upscale on merged, low-noise linear HDR+ zoomed ROI (e.g., 2x crop -> crisp 12MP!)
+        var outputTex = gradedRGB
+        var didSuperRes = false
+        let (srW, srH) = Self.superResOutputSize(
+            croppedWidth: width,
+            croppedHeight: height,
+            digitalZoom: digitalZoom,
+            superResEnabled: superResEnabled
+        )
+        if srW > width || srH > height,
+           let upscaled = applyLinearLanczosUpscale(texture: gradedRGB, targetWidth: srW, targetHeight: srH) {
+            outputTex = upscaled
+            didSuperRes = true
+        }
+
         progressHandler?(0.92)
         let snrDB = 10.0 * log10(Float(max(mergedCount, 1)))
         return HDRPlusMergeResult(
-            linearRGBTexture: gradedRGB,
+            linearRGBTexture: outputTex,
             mergedFrameCount: mergedCount,
-            usedSuperRes: false,
+            usedSuperRes: didSuperRes,
             estimatedSNRBoostDB: snrDB,
-            width: width,
-            height: height
+            width: outputTex.width,
+            height: outputTex.height
         )
     }
 

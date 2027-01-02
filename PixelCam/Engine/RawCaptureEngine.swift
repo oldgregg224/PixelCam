@@ -50,10 +50,27 @@ public final class RawCaptureEngine: NSObject, @unchecked Sendable {
     private var longExposureCompletion: (([CVPixelBuffer]) -> Void)?
     private var observers: [NSObjectProtocol] = []
 
+    // Prevents 1x zoom-out flicker in live preview & ZSL ring buffer during brief Bayer RAW zoom reset
+    private let previewGateLock = NSLock()
+    private var _suppressPreviewUpdates: Bool = false
+
     // Active RAW burst delegate storage
     private var activeBurstDelegates: [Int64: RawBurstCaptureDelegate] = [:]
 
     public var activeDevice: AVCaptureDevice? { currentDevice }
+
+    private func setSuppressPreview(_ suppress: Bool) {
+        previewGateLock.lock()
+        _suppressPreviewUpdates = suppress
+        previewGateLock.unlock()
+    }
+
+    private var isPreviewSuppressed: Bool {
+        previewGateLock.lock()
+        let v = _suppressPreviewUpdates
+        previewGateLock.unlock()
+        return v
+    }
 
     public override init() {
         super.init()
@@ -167,11 +184,15 @@ public final class RawCaptureEngine: NSObject, @unchecked Sendable {
     private func applyDeviceZoomLocked(_ factor: CGFloat) {
         guard let device = currentDevice else { return }
         let clamped = min(max(factor, device.minAvailableVideoZoomFactor), min(device.maxAvailableVideoZoomFactor, 30.0))
+        let changedSignificantly = abs(clamped - currentZoomFactor) > 0.15
         do {
             try device.lockForConfiguration()
             device.videoZoomFactor = clamped
             device.unlockForConfiguration()
             currentZoomFactor = clamped
+            if changedSignificantly {
+                zslBuffer.clear()
+            }
         } catch {}
     }
 
@@ -295,39 +316,79 @@ public final class RawCaptureEngine: NSObject, @unchecked Sendable {
                 photoConn.videoRotationAngle = rotationAngle
             }
 
-            // Find pure Bayer RAW pixel format (explicitly excluding Apple ProRAW so we bypass Apple's ISP!)
+            // CRITICAL iOS AVFoundation rule:
+            // Capturing Bayer RAW when device.videoZoomFactor != 1.0 throws an uncaught
+            // NSInvalidArgumentException ("the videoZoomFactor of the video device must be set to 1.0").
+            // Record the active digital zoom (e.g. 2.0 for 2x crop), freeze viewfinder updates so there is
+            // zero 1x flicker, reset hardware zoom to 1.0 for the RAW burst, restore zoom upon completion,
+            // and crop/Super-Res to the exact framing in HDRPlusPipeline!
+            let savedZoom = max(self.currentDevice?.videoZoomFactor ?? self.currentZoomFactor, 1.0)
+            let needsZoomReset = abs(savedZoom - 1.0) > 0.01
+
+            if needsZoomReset, let device = self.currentDevice {
+                self.setSuppressPreview(true)
+                do {
+                    try device.lockForConfiguration()
+                    device.videoZoomFactor = max(device.minAvailableVideoZoomFactor, 1.0)
+                    device.unlockForConfiguration()
+                } catch {}
+            }
+
+            let finishCapture: @Sendable (Result<[RawBurstFrame], Error>) -> Void = { [weak self] result in
+                if needsZoomReset, let self {
+                    self.sessionQueue.async {
+                        self.applyDeviceZoomLocked(savedZoom)
+                        // Allow ~50ms for the video stream to re-apply savedZoom before resuming preview frames
+                        self.sessionQueue.asyncAfter(deadline: .now() + 0.05) {
+                            self.setSuppressPreview(false)
+                        }
+                    }
+                }
+                completion(result)
+            }
+
+            // Find pure Bayer RAW pixel format AFTER resetting zoom to 1.0 (excludes Apple ProRAW)
             let bayerFormat = self.photoOutput.availableRawPhotoPixelFormatTypes.first { format in
                 AVCapturePhotoOutput.isBayerRAWPixelFormat(format)
             }
 
-            let targetMaxDims = self.preferredMaxDimensions(for: resolution)
+            // Clamp EV bracket offsets strictly inside the active sensor's supported exposure bias range
+            let minBias = self.currentDevice?.minExposureTargetBias ?? -2.0
+            let maxBias = self.currentDevice?.maxExposureTargetBias ?? 2.0
+            let safeEVOffsets = (plan.evOffsets.isEmpty ? [Float(0.0)] : plan.evOffsets).map { ev in
+                min(max(ev, minBias), maxBias)
+            }
+
+            let isBracketed = safeEVOffsets.count > 1
+            let targetMaxDims = self.preferredMaxDimensions(for: resolution, isBracketed: isBracketed)
 
             // iOS caps single AVCapturePhotoBracketSettings at photoOutput.maxBracketedCapturePhotoCount (typically 4).
             // To capture true Pixel-style 8..20 frame Bayer bursts, we chain rapid bracket passes cleanly!
             let maxPerBracket = max(self.photoOutput.maxBracketedCapturePhotoCount, 1)
-            let totalFrames = max(plan.frameCount, 1)
+            let totalFrames = max(safeEVOffsets.count, 1)
 
             if let rawFmt = bayerFormat {
                 self.captureChainedRawBrackets(
                     rawPixelFormat: rawFmt,
-                    evOffsets: plan.evOffsets,
+                    evOffsets: safeEVOffsets,
                     maxPerBracket: maxPerBracket,
                     maxDimensions: targetMaxDims,
                     enableDepth: enableDepthAndMatte,
                     flash: flash,
                     fallbackExifOrientation: fallbackExifOrientation,
+                    digitalZoomFactor: savedZoom,
                     collected: [],
                     totalExpected: totalFrames,
                     progressHandler: progressHandler,
-                    completion: completion
+                    completion: finishCapture
                 )
             } else {
-                // Fallback for front camera or lenses without Bayer RAW: capture high-bit-depth bracketed frames
+                // Fallback for front camera or lenses without Bayer RAW: use ZSL RGB burst
                 let zslFrames = self.zslBuffer.snapshotBurst(maxFrames: min(totalFrames, 9))
                 if zslFrames.isEmpty {
-                    completion(.failure(PixelPipelineError.emptyBurst))
+                    finishCapture(.failure(PixelPipelineError.emptyBurst))
                 } else {
-                    completion(.failure(NSError(
+                    finishCapture(.failure(NSError(
                         domain: "PixelCam.FallbackZSL",
                         code: 1001,
                         userInfo: [NSLocalizedDescriptionKey: "Use ZSL RGB fallback on this lens"]
@@ -439,11 +500,13 @@ public final class RawCaptureEngine: NSObject, @unchecked Sendable {
             photoOutput.maxPhotoDimensions = maxDim
         }
         photoOutput.maxPhotoQualityPrioritization = .quality
-        if photoOutput.isDepthDataDeliverySupported {
-            photoOutput.isDepthDataDeliveryEnabled = true
+        // Keep depth delivery disabled on the Bayer RAW photo output — AVFoundation forbids depth
+        // delivery with Bayer RAW / AVCapturePhotoBracketSettings and enabling it can restrict RAW formats.
+        if photoOutput.isDepthDataDeliveryEnabled {
+            photoOutput.isDepthDataDeliveryEnabled = false
         }
-        if photoOutput.isPortraitEffectsMatteDeliverySupported {
-            photoOutput.isPortraitEffectsMatteDeliveryEnabled = true
+        if photoOutput.isPortraitEffectsMatteDeliveryEnabled {
+            photoOutput.isPortraitEffectsMatteDeliveryEnabled = false
         }
     }
 
@@ -458,20 +521,33 @@ public final class RawCaptureEngine: NSObject, @unchecked Sendable {
         }
     }
 
-    private func preferredMaxDimensions(for resolution: ResolutionOption) -> CMVideoDimensions {
+    private func preferredMaxDimensions(for resolution: ResolutionOption, isBracketed: Bool) -> CMVideoDimensions {
+        let outputMax = photoOutput.maxPhotoDimensions
         guard let device = currentDevice else {
-            return CMVideoDimensions(width: 4032, height: 3024)
+            return outputMax.width > 0 ? outputMax : CMVideoDimensions(width: 4032, height: 3024)
         }
-        let supported = device.activeFormat.supportedMaxPhotoDimensions
-        if resolution == .mp48,
-           let highRes = supported.max(by: { $0.width * $0.height < $1.width * $1.height }) {
+        // Strictly restrict to dimensions BOTH supported by activeFormat AND <= photoOutput.maxPhotoDimensions
+        let validSupported = device.activeFormat.supportedMaxPhotoDimensions.filter {
+            $0.width <= outputMax.width && $0.height <= outputMax.height
+        }
+
+        // Single-shot 48MP Bayer RAW (multi-frame Bayer RAW brackets cap at 12MP on iOS)
+        if !isBracketed,
+           resolution == .mp48,
+           let highRes = validSupported.max(by: { $0.width * $0.height < $1.width * $1.height }) {
             return highRes
         }
-        // Standard 12MP quad-binned RAW (fast burst & highest low-light SNR)
-        if let mp12 = supported.first(where: { $0.width >= 3800 && $0.width <= 4200 }) {
+
+        // Standard 12MP quad-binned RAW (fast burst, highest low-light SNR, always bracket-safe)
+        if let mp12 = validSupported.first(where: { $0.width >= 3800 && $0.width <= 4200 }) {
             return mp12
         }
-        return photoOutput.maxPhotoDimensions
+        if let bestUnder12 = validSupported
+            .filter({ $0.width <= 4200 })
+            .max(by: { $0.width * $0.height < $1.width * $1.height }) {
+            return bestUnder12
+        }
+        return validSupported.first ?? outputMax
     }
 
     private func captureChainedRawBrackets(
@@ -482,6 +558,7 @@ public final class RawCaptureEngine: NSObject, @unchecked Sendable {
         enableDepth: Bool,
         flash: FlashOption,
         fallbackExifOrientation: Int32,
+        digitalZoomFactor: CGFloat,
         collected: [RawBurstFrame],
         totalExpected: Int,
         progressHandler: @escaping @Sendable (Double) -> Void,
@@ -493,25 +570,38 @@ public final class RawCaptureEngine: NSObject, @unchecked Sendable {
             return
         }
 
+        // Double-check device zoom is 1.0 before every chained bracket pass so AVFoundation never throws
+        if let device = currentDevice, abs(device.videoZoomFactor - 1.0) > 0.01 {
+            do {
+                try device.lockForConfiguration()
+                device.videoZoomFactor = max(device.minAvailableVideoZoomFactor, 1.0)
+                device.unlockForConfiguration()
+            } catch {}
+        }
+
         let batchCount = min(remaining, maxPerBracket)
         let batchOffsets = Array(evOffsets[collected.count..<(collected.count + batchCount)])
 
-        let bracketSettingsList: [AVCaptureBracketedStillImageSettings] = batchOffsets.map { ev in
-            AVCaptureAutoExposureBracketedStillImageSettings.autoExposureSettings(exposureTargetBias: ev)
-        }
-
-        let settings = AVCapturePhotoBracketSettings(
-            rawPixelFormatType: rawPixelFormat,
-            processedFormat: nil,
-            bracketedSettings: bracketSettingsList
-        )
-        settings.maxPhotoDimensions = maxDimensions
-        settings.isLensStabilizationEnabled = photoOutput.isLensStabilizationDuringBracketedCaptureSupported
-        if enableDepth && photoOutput.isDepthDataDeliveryEnabled {
-            settings.isDepthDataDeliveryEnabled = true
-            if photoOutput.isPortraitEffectsMatteDeliveryEnabled {
-                settings.isPortraitEffectsMatteDeliveryEnabled = true
+        let settings: AVCapturePhotoSettings
+        if evOffsets.count == 1 {
+            // Single-frame Bayer RAW (supports full 48MP when selected without bracket limits)
+            let singleSettings = AVCapturePhotoSettings(rawPixelFormatType: rawPixelFormat)
+            singleSettings.maxPhotoDimensions = maxDimensions
+            settings = singleSettings
+        } else {
+            let bracketSettingsList: [AVCaptureBracketedStillImageSettings] = batchOffsets.map { ev in
+                AVCaptureAutoExposureBracketedStillImageSettings.autoExposureSettings(exposureTargetBias: ev)
             }
+            let bracketSettings = AVCapturePhotoBracketSettings(
+                rawPixelFormatType: rawPixelFormat,
+                processedFormat: nil,
+                bracketedSettings: bracketSettingsList
+            )
+            bracketSettings.maxPhotoDimensions = maxDimensions
+            bracketSettings.isLensStabilizationEnabled = photoOutput.isLensStabilizationDuringBracketedCaptureSupported
+            // NOTE: Never set isDepthDataDeliveryEnabled on AVCapturePhotoBracketSettings / RAW-only capture
+            // because AVFoundation throws NSInvalidArgumentException! Portrait bokeh uses Vision segmentation.
+            settings = bracketSettings
         }
 
         let isoSnapshot = currentDevice?.iso ?? 100
@@ -522,7 +612,8 @@ public final class RawCaptureEngine: NSObject, @unchecked Sendable {
             evOffsets: batchOffsets,
             fallbackISO: isoSnapshot,
             fallbackDuration: durSnapshot,
-            fallbackExifOrientation: fallbackExifOrientation
+            fallbackExifOrientation: fallbackExifOrientation,
+            digitalZoomFactor: digitalZoomFactor
         ) { [weak self] batchResult in
             guard let self else { return }
             self.sessionQueue.async {
@@ -538,9 +629,10 @@ public final class RawCaptureEngine: NSObject, @unchecked Sendable {
                             evOffsets: evOffsets,
                             maxPerBracket: maxPerBracket,
                             maxDimensions: maxDimensions,
-                            enableDepth: false, // Depth already captured on first bracket
+                            enableDepth: false,
                             flash: .off,
                             fallbackExifOrientation: fallbackExifOrientation,
+                            digitalZoomFactor: digitalZoomFactor,
                             collected: combined,
                             totalExpected: totalExpected,
                             progressHandler: progressHandler,
@@ -572,6 +664,9 @@ extension RawCaptureEngine: AVCaptureVideoDataOutputSampleBufferDelegate {
         didOutput sampleBuffer: CMSampleBuffer,
         from connection: AVCaptureConnection
     ) {
+        // Hold the last zoomed viewfinder frame steady during the ~150ms Bayer RAW zoom=1.0 reset
+        if isPreviewSuppressed { return }
+
         guard let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
         let pts = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
 
@@ -681,6 +776,7 @@ private final class RawBurstCaptureDelegate: NSObject, AVCapturePhotoCaptureDele
     private let fallbackISO: Float
     private let fallbackDuration: Double
     private let fallbackExifOrientation: Int32
+    private let digitalZoomFactor: CGFloat
     private let completion: (Result<[RawBurstFrame], Error>) -> Void
 
     private var collected: [RawBurstFrame] = []
@@ -692,6 +788,7 @@ private final class RawBurstCaptureDelegate: NSObject, AVCapturePhotoCaptureDele
         fallbackISO: Float,
         fallbackDuration: Double,
         fallbackExifOrientation: Int32,
+        digitalZoomFactor: CGFloat = 1.0,
         completion: @escaping (Result<[RawBurstFrame], Error>) -> Void
     ) {
         self.expectedCount = expectedCount
@@ -699,6 +796,7 @@ private final class RawBurstCaptureDelegate: NSObject, AVCapturePhotoCaptureDele
         self.fallbackISO = fallbackISO
         self.fallbackDuration = fallbackDuration
         self.fallbackExifOrientation = fallbackExifOrientation
+        self.digitalZoomFactor = max(digitalZoomFactor, 1.0)
         self.completion = completion
     }
 
@@ -716,6 +814,7 @@ private final class RawBurstCaptureDelegate: NSObject, AVCapturePhotoCaptureDele
         let dngData = photo.fileDataRepresentation()
         let meta = Self.extractCalibrationMetadata(
             photo: photo,
+            rawPixelBuffer: rawPB,
             dngData: dngData,
             fallbackISO: fallbackISO,
             fallbackDuration: fallbackDuration
@@ -736,6 +835,7 @@ private final class RawBurstCaptureDelegate: NSObject, AVCapturePhotoCaptureDele
             wbGains: meta.wbGains,
             colorMatrix: meta.colorMatrix,
             exifOrientation: rawOrient,
+            digitalZoomFactor: digitalZoomFactor,
             depthData: photo.depthData,
             portraitMatte: photo.portraitEffectsMatte
         )
@@ -766,11 +866,12 @@ private final class RawBurstCaptureDelegate: NSObject, AVCapturePhotoCaptureDele
 
     private static func extractCalibrationMetadata(
         photo: AVCapturePhoto,
+        rawPixelBuffer: CVPixelBuffer,
         dngData: Data?,
         fallbackISO: Float,
         fallbackDuration: Double
     ) -> RawCalibration {
-        let pixelFmt = CVPixelBufferGetPixelFormatType(photo.pixelBuffer!)
+        let pixelFmt = CVPixelBufferGetPixelFormatType(rawPixelBuffer)
         let cfa: UInt32
         switch pixelFmt {
         case kCVPixelFormatType_14Bayer_RGGB: cfa = 0
