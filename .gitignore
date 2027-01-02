@@ -20,3 +20,5 @@ compiled_models/
 *.pth
 *.mlpackage
 *.mlmodelc
+__pycache__/
+*.pyc

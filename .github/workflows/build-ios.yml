@@ -43,6 +43,12 @@ jobs:
           path: compiled_models
           key: nafnet-coreml-v1-${{ hashFiles('scripts/build_coreml_models.py') }}
 
+      - name: Set up Python 3.12 for Core ML conversion
+        if: steps.cache-models.outputs.cache-hit != 'true'
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
       - name: Download & Convert Pretrained NAFNet-SIDD + NAFNet-GoPro to Core ML (iOS 17 ANE)
         if: steps.cache-models.outputs.cache-hit != 'true'
         run: |
@@ -50,7 +56,7 @@ jobs:
           python3 -m venv .venv_ml
           source .venv_ml/bin/activate
           pip install --upgrade pip
-          pip install --no-cache-dir "torch>=2.2,<2.7" "coremltools>=8.0" "numpy<2.0" pillow 2>&1 | tee pip.log || {
+          pip install --no-cache-dir torch coremltools numpy pillow 2>&1 | tee pip.log || {
             tail -n 30 pip.log | while IFS= read -r line; do echo "::error::$line"; done
             exit 1
           }
